@@ -21,7 +21,7 @@ from ax_g_ai.adapters.main_bridge import RawEmrPayloadMapper
 from ax_g_ai.adapters.provider import build_provider_client
 from ax_g_ai.adapters.sqlite_reference_lookup import SqliteReferenceLookup
 from ax_g_ai.adapters.telemetry import instrumentation_from_environment
-from ax_g_ai.api import create_app
+from ax_g_ai.api import StreamPacing, create_app
 from ax_g_ai.config import AISettings, ConfigurationError, RuntimeSettings
 from ax_g_ai.services.clinical_chat import ClinicalChatService
 from ax_g_ai.services.clinical_evidence import EvidenceRetriever, InMemoryEvidenceIndex
@@ -69,7 +69,15 @@ def create_runtime_app() -> FastAPI:
         _context_store(runtime_settings),
         corpus=corpus,
         on_shutdown=(corpus.close,),
+        stream_pacing=_stream_pacing(runtime_settings),
     )
+
+
+def _stream_pacing(settings: RuntimeSettings) -> StreamPacing | None:
+    """스트림 출력 속도 설정(D-24). 조각 글자 수가 0이면 끈다(문장 단위 전송)."""
+    if settings.stream_chunk_chars == 0:
+        return None
+    return StreamPacing(settings.stream_chunk_chars, settings.stream_chunk_interval_ms / 1000)
 
 
 def _context_store(settings: RuntimeSettings) -> ContextStore:

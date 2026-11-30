@@ -114,6 +114,8 @@ class AISettings(_EnvironmentSettings):
         no_thinking_operations: 사고를 끄고 보낼 작업 이름(쉼표로 구분, ``openai_compatible`` 전용)이다. 사고 토큰은 답변 첫 글자보다
             먼저 생성되므로, 추론이 거의 필요 없는 작업(예: ``one_shot_patient_summary_stream`` 환자 요약)만 끄면 첫 글자가 빨라진다.
             ``disable_thinking``이 참이면 이미 모든 작업에서 꺼져 있다. 비우면 모든 작업이 같은 설정을 쓴다.
+        thinking_budget: 사고 길이 상한(토큰, ``openai_compatible``+SGLang 전용)이다. 상한에 이르면 SGLang 처리기가 사고를 닫고 답을
+            쓰게 한다. SGLang을 ``--enable-custom-logit-processor``로 띄워야 하며(배포 스크립트가 이 값이 있을 때만 켠다), ``None``이면 끈다.
         max_retries: 첫 토큰 전 연결 오류·429·5xx의 SDK 재시도 횟수다.
         trace_content: OpenTelemetry 추적(``OTEL_EXPORTER_OTLP_ENDPOINT`` 설정 시)에 프롬프트·지시문·응답 본문을
             담을지 여부다(기본 끔). 끄면 모델·토큰 수·소요 시간·종료 사유만 남는다. 비식별 EMR도 추적 저장소에
@@ -133,6 +135,7 @@ class AISettings(_EnvironmentSettings):
     repetition_penalty: Annotated[float, Field(gt=0, le=2)] | None = None
     system_prompt_prefix: Annotated[str, Field(max_length=500)] | None = None
     no_thinking_operations: str = ""
+    thinking_budget: Annotated[int, Field(ge=1, le=32768)] | None = None
     max_output_tokens: PositiveInt | None = None
     max_retries: NonNegativeInt = 2
     trace_content: bool = False
@@ -192,7 +195,7 @@ class AISettings(_EnvironmentSettings):
                 raise ValueError("AI_BASE_URL must use HTTPS for the openai provider")
             if self.api_key is None:
                 raise ValueError("AI_API_KEY or OPENAI_API_KEY is required")
-            for name in ("temperature", "repetition_penalty", "system_prompt_prefix", "no_thinking_operations"):
+            for name in ("temperature", "repetition_penalty", "system_prompt_prefix", "no_thinking_operations", "thinking_budget"):
                 if getattr(self, name) not in (None, ""):
                     raise ValueError(f"AI_{name.upper()} is only supported for the openai_compatible provider")
         return self
@@ -248,6 +251,10 @@ class RuntimeSettings(_EnvironmentSettings):
         model_profile: 모델 성능에 따른 프롬프트·답변 방식. ``compact``(기본, 작은 자체 모델)는 본문의 DUR 판단을 막고 DUR만 묻는
             질문을 서버가 DUR 점검 블록으로 답한다. ``capable``(GPT 등)은 같은 블록에 더해 본문에서 경고의 임상적 의미를 설명할 수 있고
             DUR만 묻는 질문도 모델이 답한다. 데이터 정리·DUR 판정·답변 점검·대체 응답은 같다.
+        stream_chunk_chars: 답변 스트림에서 검증을 통과한 문장을 나눠 보내는 조각의 글자 수다(기본 4, 0이면 나누지 않고
+            문장 단위로 보낸다). 문장 단위 ``delta``가 "멈춤 → 한 문장"으로 보이는 것을 글자가 이어 나오게 바꾼다(R-N14).
+        stream_chunk_interval_ms: 조각 사이 기본 대기 시간(밀리초, 기본 25)이다. 한 문장을 나눠 보내는 시간은 1초를 넘지 않고,
+            뒤에 보낼 내용이 쌓이면 대기를 줄인다. 첫 조각은 기다리지 않는다.
     """
 
     model_config = SettingsConfigDict(env_prefix="AX_G_")
@@ -276,6 +283,8 @@ class RuntimeSettings(_EnvironmentSettings):
     patient_context_redis_url: SecretStr | None = None
     patient_context_store_timeout_seconds: PositiveFloat = 1.0
     dependency_startup_wait_seconds: NonNegativeFloat = 0
+    stream_chunk_chars: int = Field(default=4, ge=0, le=64)
+    stream_chunk_interval_ms: int = Field(default=25, ge=1, le=500)
 
 
 class LoaderSettings(_EnvironmentSettings):

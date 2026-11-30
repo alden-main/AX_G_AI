@@ -303,6 +303,101 @@ class ProviderStreamTaskTest(unittest.TestCase):
         self.assertEqual((chat.status_code, chat.events[-1], chat.text), (200, "done", "요약 끝."))
 
 
+
+class StreamPacingTest(unittest.TestCase):
+    """검증된 문장을 화면용 작은 조각으로 나눠 보낸다(R-N14, D-24)."""
+
+    @staticmethod
+    def paced(text: str, pacing, queued: int = 0) -> list[str]:
+        from ax_g_ai.api import _paced
+
+        async def run() -> list[str]:
+            queue: asyncio.Queue = asyncio.Queue()
+            for _ in range(queued):
+                queue.put_nowait(("delta", "다음"))
+            return [piece async for piece in _paced(text, queue, pacing)]
+
+        return asyncio.run(run())
+
+    def test_splits_a_sentence_into_small_pieces_that_join_back(self) -> None:
+        from ax_g_ai.api import StreamPacing
+
+        text = "최근 혈당은 120 mg/dL입니다.\n"
+        pieces = self.paced(text, StreamPacing(4, 0.001))
+        self.assertEqual("".join(pieces), text)
+        self.assertTrue(len(pieces) > 1 and all(len(piece) <= 4 for piece in pieces))
+
+    def test_off_or_blank_text_is_sent_unchanged(self) -> None:
+        from ax_g_ai.api import StreamPacing
+
+        self.assertEqual(self.paced("한 문장입니다. ", None), ["한 문장입니다. "])
+        self.assertEqual(self.paced("\n\n", StreamPacing(4, 0.001)), ["\n\n"])
+
+    def test_a_long_block_grows_its_pieces_to_finish_within_the_limit(self) -> None:
+        from ax_g_ai.api import StreamPacing
+
+        block = "가" * 400  # DUR·기록 블록처럼 긴 서버 텍스트
+        pieces = self.paced(block, StreamPacing(4, 0.025, max_seconds=0.05))
+        self.assertEqual(("".join(pieces), len(pieces)), (block, 2))
+
+    def test_the_first_piece_does_not_wait_and_a_backlog_shortens_the_wait(self) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        from ax_g_ai.api import StreamPacing
+
+        with patch("ax_g_ai.api.asyncio.sleep", new=AsyncMock()) as sleep:
+            self.paced("가나다라마바", StreamPacing(2, 0.03), queued=2)
+        self.assertEqual([call.args[0] for call in sleep.await_args_list], [0.01, 0.01])  # 3조각, 첫 조각 전엔 대기 없음
+
+    def test_sse_stream_sends_pieces_and_keeps_reading_the_provider_while_waiting(self) -> None:
+        from time import perf_counter
+
+        from ax_g_ai.api import StreamPacing
+
+        produced: dict[str, float] = {}
+
+        class PacedService(Service):
+            async def stream_prepared_snapshot(self, **_: object):
+                produced["start"] = perf_counter()
+                yield "첫 문장은 조금 길게 써서 여러 조각으로 나뉘어 나갑니다. "
+                produced["second"] = perf_counter()
+                yield "두 번째 문장입니다."
+
+        store = PatientContextStore()
+        client = TestClient(create_app(
+            PacedService(), RawEmrPayloadMapper(), store, stream_pacing=StreamPacing(4, 0.05),  # type: ignore[arg-type]
+        ))
+        post_stream(client, "/internal/v1/patient-context", json={"patient_id": "pid-4356", "emr_payload": emr_payload()})
+        started = perf_counter()
+        chat = post_stream(client, "/internal/v1/clinical-chat", json={"patient_id": "pid-4356", "question": "최근 혈당은?"})
+        elapsed = perf_counter() - started
+
+        self.assertEqual(chat.text, "첫 문장은 조금 길게 써서 여러 조각으로 나뉘어 나갑니다. 두 번째 문장입니다.")
+        self.assertEqual((chat.events[0], chat.events[-1]), ("meta", "done"))
+        self.assertGreater(len(chat.deltas), 10)
+        self.assertTrue(all(len(delta) <= 4 for delta in chat.deltas))
+        # 첫 문장을 나눠 보내는 동안(뒤 문장이 쌓여 대기 0.025초 × 7 이상) 두 번째 문장은 이미 읽혔다.
+        self.assertGreater(elapsed, 0.15)
+        self.assertLess(produced["second"] - produced["start"], elapsed / 3)
+
+    def test_an_error_after_paced_text_still_ends_with_the_error_event(self) -> None:
+        from ax_g_ai.api import StreamPacing
+
+        class FailingService(Service):
+            async def stream_prepared_snapshot(self, **_: object):
+                yield "앞 문장입니다. "
+                raise ClinicalChatProviderUnavailableError()
+
+        store = PatientContextStore()
+        client = TestClient(create_app(
+            FailingService(), RawEmrPayloadMapper(), store, stream_pacing=StreamPacing(4, 0.001),  # type: ignore[arg-type]
+        ))
+        post_stream(client, "/internal/v1/patient-context", json={"patient_id": "pid-4356", "emr_payload": emr_payload()})
+        chat = post_stream(client, "/internal/v1/clinical-chat", json={"patient_id": "pid-4356", "question": "최근 혈당은?"})
+        self.assertEqual((chat.text, chat.events[-1], chat.error["code"]), ("앞 문장입니다. ", "error", "AI_PROVIDER_UNAVAILABLE"))
+        self.assertNotIn("done", chat.events)
+
+
 class LifespanTest(unittest.TestCase):
     def test_shutdown_closes_every_resource_even_after_a_failure(self) -> None:
         closed: list[str] = []

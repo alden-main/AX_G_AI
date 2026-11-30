@@ -57,6 +57,8 @@ class AISettingsTest(unittest.TestCase):
             {"OPENAI_API_KEY": "secret", "AI_REPETITION_PENALTY": "1.05"},
             {"OPENAI_API_KEY": "secret", "AI_SYSTEM_PROMPT_PREFIX": prefix},
             {"OPENAI_API_KEY": "secret", "AI_NO_THINKING_OPERATIONS": "one_shot_patient_summary_stream"},
+            {"OPENAI_API_KEY": "secret", "AI_THINKING_BUDGET": "3000"},
+            {**compatible, "AI_THINKING_BUDGET": "0"},
         ):
             with self.subTest(environment=environment), self.assertRaises(ConfigurationError):
                 settings(**environment)
@@ -101,6 +103,21 @@ class RuntimeSettingsTest(unittest.TestCase):
             self.assertEqual(RuntimeSettings.from_environment().recommendation_max_possible, 6)
         with patch.dict(os.environ, {"AX_G_RECOMMENDATION_MAX_POSSIBLE": "0"}, clear=True), self.assertRaises(ConfigurationError):
             RuntimeSettings.from_environment()
+
+    def test_stream_pacing_defaults_bounds_and_off_switch(self) -> None:
+        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.runtime import _stream_pacing
+
+        with patch.dict(os.environ, {}, clear=True):
+            result = RuntimeSettings.from_environment()
+        self.assertEqual((result.stream_chunk_chars, result.stream_chunk_interval_ms), (4, 25))
+        self.assertEqual(_stream_pacing(result), StreamPacing(4, 0.025))
+        with patch.dict(os.environ, {"AX_G_STREAM_CHUNK_CHARS": "0"}, clear=True):
+            self.assertIsNone(_stream_pacing(RuntimeSettings.from_environment()))
+        for environment in ({"AX_G_STREAM_CHUNK_CHARS": "-1"}, {"AX_G_STREAM_CHUNK_INTERVAL_MS": "0"}):
+            with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True):
+                with self.assertRaises(ConfigurationError):
+                    RuntimeSettings.from_environment()
 
     def test_rejects_a_missing_reference_database_or_invalid_store_limits(self) -> None:
         for environment in (

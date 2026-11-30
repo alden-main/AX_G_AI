@@ -85,6 +85,11 @@ if [[ $mode != openai ]]; then
       is_set AI_NO_THINKING_OPERATIONS || export AI_NO_THINKING_OPERATIONS=one_shot_patient_summary_stream,dur_commentary_stream
       ;;
   esac
+  # 사고 길이 상한이 있을 때만 SGLang 처리기 허용 옵션을 켠다(요청의 처리기를 역직렬화하므로 기본은 끔).
+  budget=$(env_value AI_THINKING_BUDGET || true)
+  if [[ $engine == sglang && -n $budget ]] && ! is_set SGLANG_LOGIT_PROCESSOR_FLAG; then
+    export SGLANG_LOGIT_PROCESSOR_FLAG=--enable-custom-logit-processor
+  fi
   args+=(-f "compose.$engine.yaml")
   printf '추론 서버: %s (모델 %s, 응답 이름 %s)\n' "$engine" "$LLM_MODEL" "$(env_value AI_MODEL)"
   temperature=$(env_value AI_TEMPERATURE || true)
@@ -93,6 +98,7 @@ if [[ $mode != openai ]]; then
   printf '샘플링: 온도 %s, 반복 억제 %s, 지시문 앞 문장 %s\n' "${temperature:-compose 기본값}" "${penalty:-보내지 않음}" "${prefix:-없음}"
   no_thinking=$(env_value AI_NO_THINKING_OPERATIONS || true)
   printf '사고 끄는 작업: %s\n' "${no_thinking:-없음(모든 작업 사고 사용)}"
+  printf '사고 길이 상한: %s\n' "${budget:+$budget 토큰(SGLang 처리기 허용 켬)}${budget:-없음}"
 
   # compose.<엔진>.yaml의 `!override`는 Docker Compose 2.24.4 이상에서 동작한다.
   compose_version=$(docker compose version --short 2>/dev/null || true)

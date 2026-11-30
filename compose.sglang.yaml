@@ -30,6 +30,10 @@ services:
       - --moe-runner-backend=${SGLANG_MOE_RUNNER_BACKEND:-triton}
       # GLM-4.5 형식 <think> 분리. 사고 내용은 reasoning_content로 빠지고 답변(content)에는 남지 않습니다.
       - --reasoning-parser=${SGLANG_REASONING_PARSER:-glm45}
+      # 사고 길이 상한(AI_THINKING_BUDGET)용 처리기 허용. 이 옵션은 요청이 보낸 처리기를 역직렬화하므로 SGLang은 호스트 포트 없이
+      # 내부망(ai-inference)에만 둡니다. 기본은 무해한 기본값 옵션이고, start-deployment.sh가 AI_THINKING_BUDGET이 있을 때만
+      # --enable-custom-logit-processor로 채웁니다(바꾸면 sglang 재시작 필요).
+      - ${SGLANG_LOGIT_PROCESSOR_FLAG:---log-level=info}
       - --host=0.0.0.0
       - --port=8000
     environment:
@@ -77,6 +81,8 @@ services:
       # 사고를 끄고 보낼 작업(쉼표 구분). 사고 토큰은 첫 글자보다 먼저 생성되므로 추론이 거의 필요 없는 작업만 끈다.
       # start-deployment.sh가 L1-30B-A5B면 환자 요약(one_shot_patient_summary_stream)과 DUR 해설(dur_commentary_stream)로 채웁니다.
       AI_NO_THINKING_OPERATIONS: ${AI_NO_THINKING_OPERATIONS:-}
+      # 사고 길이 상한(토큰). 비우면 끔. 켜려면 sglang도 --enable-custom-logit-processor로 떠야 합니다(위 SGLANG_LOGIT_PROCESSOR_FLAG).
+      AI_THINKING_BUDGET: ${AI_THINKING_BUDGET:-}
       # 사고 + 답변 토큰 상한(모델 카드 권장 2048 이상). 넘으면 잘린 응답으로 보고 오류 처리합니다.
       AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-6144}
       # 사고 시간을 포함한 Provider 요청 제한 시간(초). 코드 기본값 30초로는 부족합니다.

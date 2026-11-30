@@ -34,6 +34,10 @@ class ProviderOutputError(OpenAIProviderError):
     """
 
 
+class ProviderThinkingExhaustedError(ProviderOutputError):
+    """사고(추론)만으로 출력 토큰 한도를 다 써 답을 하나도 만들지 못한 경우(어댑터가 사고 없이 한 번 다시 요청한다)."""
+
+
 @dataclass(frozen=True)
 class OpenAIRequest:
     """Provider에 전달할 고정 지시와 비식별 입력.

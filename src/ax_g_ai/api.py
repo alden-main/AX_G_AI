@@ -15,6 +15,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence, Sized
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -193,6 +194,7 @@ def create_app(
     *,
     corpus: CorpusSource | None = None,
     on_shutdown: Sequence[Callable[[], object]] = (),
+    stream_pacing: StreamPacing | None = None,
 ) -> FastAPI:
     """새 내부 계약만 노출하는 ASGI 앱을 조립한다.
 
@@ -207,6 +209,7 @@ def create_app(
         store: 환자 문맥 저장소. ``None``이면 메모리 저장소.
         corpus: 말뭉치 원천. ``None``이면 빈 ``StaticCorpus``.
         on_shutdown: 종료 시 호출할 동기·비동기 정리 함수들.
+        stream_pacing: 스트림 출력 속도 조절(D-24). ``None``(기본)이면 검증된 문장을 나누지 않고 그대로 보낸다.
     출력: FastAPI 앱.
     """
 
@@ -226,6 +229,7 @@ def create_app(
         service, mapper or RawEmrPayloadMapper(), store or PatientContextStore(),
         corpus or StaticCorpus(),
     )
+    app.state.stream_pacing = stream_pacing
 
     @app.middleware("http")
     async def request_logging(request: Request, call_next):
@@ -496,6 +500,7 @@ async def _stream(
     출력: ``text/event-stream`` ``StreamingResponse``.
     예외: 스트림이 시작되지 않으면 ``ClinicalChatProviderUnavailableError``.
     """
+    pacing: StreamPacing | None = getattr(request.app.state, "stream_pacing", None)
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
     pump = asyncio.create_task(_pump(start, queue))
     kind, first = await queue.get()
@@ -508,11 +513,13 @@ async def _stream(
     async def events() -> AsyncIterator[str]:
         try:
             yield _sse("meta", meta)
-            yield _sse("delta", {"text": first})
+            async for piece in _paced(first, queue, pacing):
+                yield _sse("delta", {"text": piece})
             while True:
                 kind, value = await queue.get()
                 if kind == "delta":
-                    yield _sse("delta", {"text": value})
+                    async for piece in _paced(value, queue, pacing):
+                        yield _sse("delta", {"text": piece})
                 elif kind == "end":
                     yield _sse("done", {})
                     return
@@ -540,6 +547,44 @@ async def _stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@dataclass(frozen=True)
+class StreamPacing:
+    """검증을 통과한 텍스트를 화면용 작은 조각으로 나눠 보내는 설정(D-24, R-N14).
+
+    Attributes:
+        chunk_chars: 조각 하나의 기본 글자 수(1 이상).
+        interval_seconds: 조각 사이 기본 대기 시간(초).
+        max_seconds: 텍스트 하나(문장·서버 블록)를 나눠 보내는 최대 시간(초). 넘으면 조각을 키운다.
+    """
+
+    chunk_chars: int
+    interval_seconds: float
+    max_seconds: float = 1.0
+
+
+async def _paced(text: str, queue: asyncio.Queue[tuple[str, Any]], pacing: StreamPacing | None) -> AsyncIterator[str]:
+    """``text``를 조각으로 나눠 간격을 두고 내놓는다(이어 붙이면 ``text``).
+
+    역할: 문장 검증으로 몰려 나오는 ``delta``를 글자가 이어 나오듯 보이게 한다. Provider 스트림은 ``_pump`` 작업이 계속
+        읽으므로 여기서 기다려도 생성·검증은 멈추지 않는다. 첫 조각과 마지막 조각 뒤에는 기다리지 않는다. 조각 크기는
+        ``max_seconds`` 안에 끝나도록 키우고, 큐에 다음 항목(다음 문장·끝 표시)이 쌓여 있으면 대기를 그 수만큼 줄인다.
+    입력:
+        text: 보낼 텍스트(검증을 통과한 문장 또는 서버 블록).
+        queue: ``_pump``가 채우는 큐(쌓인 항목 수만 본다).
+        pacing: 속도 설정. ``None``이거나 텍스트가 공백뿐이면 나누지 않는다.
+    출력: 텍스트 조각 비동기 반복자.
+    """
+    if pacing is None or not text.strip():
+        yield text
+        return
+    steps = max(1, int(pacing.max_seconds / pacing.interval_seconds))
+    size = max(pacing.chunk_chars, math.ceil(len(text) / steps))
+    for start in range(0, len(text), size):
+        if start:
+            await asyncio.sleep(pacing.interval_seconds / (1 + queue.qsize()))
+        yield text[start:start + size]
 
 
 async def _pump(start: Callable[[], AsyncIterator[str]], queue: asyncio.Queue[tuple[str, Any]]) -> None:

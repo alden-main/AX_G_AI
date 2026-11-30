@@ -284,6 +284,72 @@ class OpenAICompatibleChatClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("operation=clinical_recommendation_stream input_tokens=16110 output_tokens=2870", line)
         self.assertNotIn("답변 본문", line)
 
+    async def test_a_stream_closed_early_finishes_and_a_retry_uses_the_next_answer(self) -> None:
+        # Closing a Pydantic AI stream with aclose before the end used to hang forever (the run waited for a cancel).
+        import asyncio
+
+        from ax_g_ai.services.clinical_chat import ClinicalChatService
+
+        early = sse_response(chat_chunk("\n"), chat_chunk("a. "), chat_chunk("b."), chat_chunk(None, "stop"), "[DONE]")
+        stream = compatible_provider(Recorder(early)).stream(REQUEST)
+        self.assertEqual(await asyncio.wait_for(anext(stream), 5), "\n")
+        await asyncio.wait_for(stream.aclose(), 5)
+
+        first = sse_response(chat_chunk("\n"), chat_chunk("공복 혈당 120 mg/dL입니다. "), chat_chunk(None, "stop"), "[DONE]")
+        second = sse_response(chat_chunk("혈당 120 mg/dL입니다."), chat_chunk(None, "stop"), "[DONE]")
+        service = ClinicalChatService(compatible_provider(Recorder(first, second)))
+        snapshot = {"blood_sugar": [{"measured_at": "2026-09-22T10:30:00+09:00", "value": 120, "unit": "mg/dL"}]}
+
+        async def answer() -> str:
+            return "".join([delta async for delta in service.stream_summary_once(snapshot=snapshot)])
+
+        with self.assertLogs("uvicorn.error", level="INFO"):
+            self.assertEqual((await asyncio.wait_for(answer(), 5)).strip(), "혈당 120 mg/dL입니다.")
+
+    async def test_thinking_that_uses_the_whole_output_limit_is_retried_without_thinking(self) -> None:
+        # A recommendation thought for 6144 tokens and never answered ("token limit exceeded before any response").
+        exhausted = sse_response(chat_chunk(None, "length"), "[DONE]")
+        answered = sse_response(chat_chunk("답변"), chat_chunk(None, "stop"), "[DONE]")
+        recorder = Recorder(exhausted, answered)
+        client = compatible_provider(recorder, AI_DISABLE_THINKING="false", AI_REPETITION_PENALTY="1.05")
+
+        with self.assertLogs("uvicorn.error", level="WARNING") as logs:
+            deltas = [delta async for delta in client.stream(OpenAIRequest("i", "x", operation="clinical_recommendation_stream"))]
+
+        self.assertEqual(deltas, ["답변"])
+        first, second = (json.loads(request.content) for request in recorder.requests)
+        self.assertNotIn("chat_template_kwargs", first)
+        self.assertEqual(second["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(second["repetition_penalty"], 1.05)
+        self.assertIn("provider_thinking_exhausted operation=clinical_recommendation_stream retried_without_thinking=true", logs.output[0])
+
+        recorder = Recorder(json_response(chat_completion(None, "length")), json_response(chat_completion("구조")))
+        answer = await compatible_provider(recorder, AI_DISABLE_THINKING="false").respond(REQUEST)
+        self.assertEqual(answer.answer, "구조")
+
+    async def test_no_retry_when_thinking_was_already_off(self) -> None:
+        exhausted = sse_response(chat_chunk(None, "length"), "[DONE]")
+        for environment in ({}, {"AI_DISABLE_THINKING": "false", "AI_NO_THINKING_OPERATIONS": "op"}):
+            recorder = Recorder(exhausted)
+            client = compatible_provider(recorder, **environment)
+            with self.subTest(environment=environment), self.assertRaises(ProviderOutputError):
+                [delta async for delta in client.stream(OpenAIRequest("i", "x", operation="op"))]
+            self.assertEqual(len(recorder.requests), 1)
+
+    async def test_thinking_budget_names_the_sglang_processor(self) -> None:
+        from ax_g_ai.adapters.provider import GLM_THINKING_BUDGET_PROCESSOR
+
+        recorder = Recorder(json_response(chat_completion("답변")))
+        await compatible_provider(recorder, AI_DISABLE_THINKING="false", AI_THINKING_BUDGET="3000").respond(REQUEST)
+
+        sent = recorder.body()
+        self.assertEqual(sent["custom_logit_processor"], GLM_THINKING_BUDGET_PROCESSOR)
+        self.assertEqual(sent["custom_params"], {"thinking_budget": 3000})
+        self.assertIn("Glm4MoeThinkingBudgetLogitProcessor", bytes.fromhex(json.loads(GLM_THINKING_BUDGET_PROCESSOR)["callable"]).decode())
+        plain = Recorder(json_response(chat_completion("답변")))
+        await compatible_provider(plain, AI_DISABLE_THINKING="false").respond(REQUEST)
+        self.assertNotIn("custom_logit_processor", plain.body())
+
     async def test_rejects_failed_or_empty_responses(self) -> None:
         for response in (
             json_response({"error": {}}, 500),
