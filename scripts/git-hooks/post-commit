@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 배포 대상 파일을 바꾼 커밋이면 그 커밋의 배포 압축 파일을 백그라운드로 만든다(D-25). 커밋은 기다리지 않는다.
+# 결과: dist/bundles/ (로그 dist/bundles/build.log). 외부로 올리지 않는다.
+# 이번 커밋만 건너뛰기: AX_G_SKIP_BUNDLE=1 git commit ...
+# 설치: scripts/install-git-hooks.sh / 해제: git config --unset core.hooksPath
+set -euo pipefail
+
+[[ ${AX_G_SKIP_BUNDLE:-0} == 1 ]] && exit 0
+
+root=$(git rev-parse --show-toplevel)
+git_dir=$(git rev-parse --git-dir)
+# rebase·cherry-pick 도중의 커밋마다 빌드하지 않는다.
+[[ -d $git_dir/rebase-merge || -d $git_dir/rebase-apply || -f $git_dir/CHERRY_PICK_HEAD ]] && exit 0
+
+# Docker 이미지·압축 파일에 들어가는 경로(Dockerfile·.dockerignore·build-deployment.sh가 읽는 경로를 바꾸면 함께 고친다).
+pattern='^(Dockerfile|\.dockerignore|pyproject\.toml|uv\.lock|README\.md|src/|data/dur/|text_data/corpus/|compose[^/]*\.yaml|\.env\.example|scripts/|docker/)'
+git diff-tree --no-commit-id --name-only -r --root HEAD | grep -qE "$pattern" || exit 0
+
+out_dir=${AX_G_BUNDLE_DIR:-"$root/dist/bundles"}
+mkdir -p "$out_dir"
+sha=$(git rev-parse HEAD)
+nohup "$root/scripts/build-commit-bundle.sh" "$sha" >>"$out_dir/build.log" 2>&1 </dev/null &
+printf '배포 압축 파일을 백그라운드에서 만듭니다(%s): %s\n' "${sha:0:12}" "$out_dir/build.log"

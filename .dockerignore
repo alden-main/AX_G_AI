@@ -28,3 +28,6 @@ text_data/assets/
 # Generated deployment bundles
 ax-g-ai-deploy-*.tar.gz
 ax-g-ai-deploy-*.tar.gz.sha256
+
+# 커밋별 배포 압축 파일(scripts/build-commit-bundle.sh)
+dist

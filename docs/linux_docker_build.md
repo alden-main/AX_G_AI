@@ -76,9 +76,22 @@ AX_G_PLATFORM=linux/arm64 AX_G_IMAGE_TAG=ax-g-ai:1.0.1 ./scripts/build-deploymen
 ./scripts/verify-deployment.sh ax-g-ai-deploy-amd64.tar.gz
 ```
 
-GitHub Actions(`.github/workflows/deployment-bundle.yml`)는 `main` 푸시·PR(이미지에 들어가는 파일이 바뀐 경우)과 수동 실행 때
-amd64 압축 파일을 같은 두 스크립트로 만들고 검사한다. 결과물은 크기 때문에 올리지 않으며(실행 요약에 크기·SHA-256만 남김),
-실제 전달 파일은 위처럼 로컬에서 만든다.
+### 커밋할 때마다 자동으로 만들기(선택)
+
+배포 대상 파일(`src/`, `compose*.yaml`, `scripts/`, `Dockerfile`, 말뭉치·DUR 등 이미지·압축 파일에 들어가는 파일)을 바꾼 커밋마다 그 커밋의 압축 파일을 백그라운드에서 만든다. 외부로 올리지 않고 이 PC에만 둔다. PC마다 한 번 켠다.
+
+```bash
+./scripts/install-git-hooks.sh          # 켜기(git config core.hooksPath scripts/git-hooks)
+git config --unset core.hooksPath       # 끄기
+AX_G_SKIP_BUNDLE=1 git commit ...       # 이번 커밋만 건너뛰기
+./scripts/build-commit-bundle.sh <커밋>  # 특정 커밋을 직접 만들기(기본 HEAD)
+```
+
+- 결과: `dist/bundles/ax-g-ai-deploy-amd64-<커밋 시각>-<SHA 12자>.tar.gz`와 `.sha256`. 진행·완료·실패는 `dist/bundles/build.log`에 남는다(`tail -f dist/bundles/build.log`).
+- 커밋 내용 그대로 만든다. 임시 `git worktree`에서 빌드하므로 커밋하지 않은 변경은 들어가지 않는다. 임베딩 모델은 이 저장소의 `hf-cache`를 쓴다(위 「개발 PC 준비」).
+- 다 만든 뒤 `verify-deployment.sh`를 통과한 파일만 결과 폴더로 옮긴다. 검사를 건너뛰려면 `AX_G_BUNDLE_VERIFY=0`을 쓴다. 빌드 중에 커밋하면 그 빌드가 끝난 뒤 가장 마지막 커밋 하나만 이어서 만든다.
+- 파일 하나가 약 2.8GB라 최근 3개만 남긴다(`AX_G_BUNDLE_KEEP`). 플랫폼·포함 이미지는 위 「빌드」의 환경 변수(`AX_G_PLATFORM`, `AX_G_BUNDLE_*`)를 셸에 지정해 두면 그대로 따른다.
+- 서버 전달은 지금처럼 사람이 한다(아래 「전달과 실행」).
 
 ### 서버 준비
 
