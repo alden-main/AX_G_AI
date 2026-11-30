@@ -1,0 +1,14 @@
+# 일반 사용자 API를 자체 모델(vllm)로 띄울 때 compose.yaml · compose.vllm.yaml · compose.consumer.yaml 뒤에 덧붙입니다(D-31).
+# vllm 서버에 consumer-inference 네트워크를 더해 ax-g-consumer만 추가로 접속하게 합니다.
+services:
+  ax-g-consumer:
+    environment:
+      AI_PROVIDER: openai_compatible
+      AI_BASE_URL: http://vllm:8000/v1
+      AI_MODEL: ${AI_MODEL:-qwen3-32b-awq}
+    depends_on:
+      vllm:
+        condition: service_healthy
+  vllm:
+    networks:
+      - consumer-inference

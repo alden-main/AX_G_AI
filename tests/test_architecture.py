@@ -79,6 +79,23 @@ class LayeringTest(unittest.TestCase):
     def test_api_does_not_import_the_composition_root(self) -> None:
         self.assert_no_imports(module_files("api"), ("ax_g_ai.runtime", "ax_g_ai.config"))
 
+    def test_consumer_modules_never_reach_clinical_phi_code(self) -> None:
+        # R-N18: 일반 사용자 프로필은 EMR 변환기(PHI 경계)·환자 문맥 저장소·임상 채팅·임상 API에 닿지 않는다(간접 import 포함).
+        # 공용 규칙 엔진(clinical_recommendation·emr_mapping)은 DUR 점검기를 담는 스냅샷의 일부라 대상이 아니다.
+        forbidden = ("ax_g_ai.adapters.main_bridge", "ax_g_ai.adapters.redis_context_store", "ax_g_ai.services.patient_context_store",
+                     "ax_g_ai.services.clinical_chat", "ax_g_ai.services.clinical_grounding",
+                     "ax_g_ai.services.deidentified_snapshot", "ax_g_ai.prompts.clinical", "ax_g_ai.api")
+        modules = ["ax_g_ai.consumer_api", "ax_g_ai.services.consumer_health", "ax_g_ai.services.prescription",
+                   "ax_g_ai.prompts.consumer", "ax_g_ai.edge", "ax_g_ai.services.answer_stream", "ax_g_ai.adapters.ncp_ocr"]
+        script = (f"import sys; import {', '.join(modules)}; "
+                  f"print(','.join(sorted(m for m in sys.modules if m == 'ax_g_ai.api' or m.startswith({forbidden!r}))))")
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "")
+
+    def test_edge_imports_no_profile_specific_code(self) -> None:
+        self.assert_no_imports(module_files("edge"), ("ax_g_ai.adapters", "ax_g_ai.services", "ax_g_ai.api", "ax_g_ai.consumer_api",
+                                                      "ax_g_ai.runtime", "ax_g_ai.config"))
+
 
 if __name__ == "__main__":
     unittest.main()

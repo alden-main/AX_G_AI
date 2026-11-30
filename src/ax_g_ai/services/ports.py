@@ -7,13 +7,14 @@
 - ``ProviderClient``: ``adapters.openai``의 Pydantic AI 기반 Client가 구현한다(Responses·Chat Completions).
   서비스는 이 모듈에만 의존하므로 Provider SDK를 바꿔도 서비스 코드는 바뀌지 않는다.
 - ``ReferenceLookup``: ``adapters.sqlite_reference_lookup``의 SQLite 참조 DB(약품·상병명)가 구현한다.
+- ``OcrClient``: ``adapters.ncp_ocr``의 NCP CLOVA OCR 클라이언트가 구현한다(일반 사용자 처방전 분석, D-30).
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Protocol, TypeVar
+from typing import Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
@@ -107,3 +108,18 @@ class ReferenceLookup(Protocol):
     def search_question(self, question: str) -> list[dict[str, str]]:
         """질문에 이름이 직접 나온 상병·약품의 참조 항목(개수 제한, 출처 메타데이터 포함)."""
         ...
+
+
+ImageFormat = Literal["jpg", "png"]
+
+
+class OcrClient(Protocol):
+    """이미지 → 텍스트 변환 경계(D-30).
+
+    역할: 구현은 이미지를 저장하거나 로그에 남기지 않는다. 호출·응답 실패는 ``errors.OcrFailedError``(분류 문자열만)로 알리고,
+    글자가 없으면 빈 문자열을 돌려준다.
+    """
+
+    async def extract_text(self, image: bytes, image_format: ImageFormat) -> str: ...
+
+    async def aclose(self) -> None: ...

@@ -345,7 +345,7 @@ class StreamPacingTest(unittest.TestCase):
 
         from ax_g_ai.api import StreamPacing
 
-        with patch("ax_g_ai.api.asyncio.sleep", new=AsyncMock()) as sleep:
+        with patch("ax_g_ai.edge.asyncio.sleep", new=AsyncMock()) as sleep:
             self.paced("가나다라마바", StreamPacing(2, 0.03), queued=2)
         self.assertEqual([call.args[0] for call in sleep.await_args_list], [0.01, 0.01])  # 3조각, 첫 조각 전엔 대기 없음
 

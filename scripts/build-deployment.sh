@@ -47,7 +47,8 @@ trap 'rm -rf "$staging"' EXIT
 mkdir -p "$staging/ax-g-ai-deploy"
 bundle="$staging/ax-g-ai-deploy"
 printf '%s\n' "$tag" > "$bundle/image-tag.txt"
-cp "$root/compose.yaml" "$root/compose.vllm.yaml" "$root/compose.sglang.yaml" "$root/compose.redis.yaml" "$root/compose.observability.yaml" "$root/.env.example" "$root/scripts/start-deployment.sh" "$bundle/"
+cp "$root/compose.yaml" "$root/compose.vllm.yaml" "$root/compose.sglang.yaml" "$root/compose.redis.yaml" "$root/compose.observability.yaml" \
+  "$root/compose.consumer.yaml" "$root/compose.consumer.sglang.yaml" "$root/compose.consumer.vllm.yaml" "$root/.env.example" "$root/scripts/start-deployment.sh" "$bundle/"
 mkdir -p "$bundle/docker"
 cp -R "$root/docker/sglang-gravity" "$bundle/docker/"
 docker buildx build --platform "$platform" --tag "$tag" --output "type=docker,dest=$bundle/image.tar" "$root"

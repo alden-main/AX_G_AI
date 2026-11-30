@@ -10,9 +10,7 @@ Provider 실패를 분류해 로그로 남긴 뒤 ``ClinicalChatProviderUnavaila
 from __future__ import annotations
 
 import logging
-from collections import Counter
-from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 from ax_g_ai.errors import ClinicalChatProviderUnavailableError
@@ -30,14 +28,17 @@ from ax_g_ai.prompts.clinical import (
     prompt_texts,
 )
 from ax_g_ai.prompts.data_labels import PromptLabels
-from ax_g_ai.services.answer_review import DUR_ONLY_ANSWER, check_opening, dur_notice, fallback_answer, record_notice
-from ax_g_ai.services.answer_verification import OMISSION_NOTE, Facts, SentenceSplitter, build_facts, check_sentence
-from ax_g_ai.services.clinical_evidence import EvidenceChunk, EvidenceRetriever
+from ax_g_ai.services.answer_review import DUR_ONLY_ANSWER, dur_notice, record_notice
+from ax_g_ai.services.answer_stream import VerifiedStream
+from ax_g_ai.services.answer_stream import provider_failure as _provider_failure
+from ax_g_ai.services.answer_verification import Facts, build_facts
+from ax_g_ai.services.clinical_evidence import EvidenceChunk, EvidenceRetriever, evidence_payload, search_evidence
 from ax_g_ai.services.clinical_recommendation import prompt_view
-from ax_g_ai.services.ports import OpenAIProviderError, OpenAIRequest, ProviderClient, ProviderOutputError, ReferenceLookup
+from ax_g_ai.services.ports import OpenAIRequest, ProviderClient, ProviderOutputError, ReferenceLookup
 from ax_g_ai.services.question_facts import asks_only_for_dur
 
 logger = logging.getLogger("uvicorn.error")
+__all__ = ["ClinicalChatService", "evidence_payload"]
 
 
 class ClinicalChatService:
@@ -73,6 +74,7 @@ class ClinicalChatService:
         출력: 없음.
         """
         self._provider = provider
+        self._verified = VerifiedStream(provider)
         # False(출처 표기 전용): 추천은 말뭉치 출처 없는 제안을 덧붙일 수 없다.
         self._allow_general_knowledge = allow_general_knowledge
         self._reference_lookup = reference_lookup
@@ -99,20 +101,7 @@ class ClinicalChatService:
             retriever: 스냅샷의 근거 검색기. ``None``이면 검색하지 않는다.
         출력: 인용할 ``EvidenceChunk`` 튜플(없으면 빈 튜플).
         """
-        if retriever is None:  # ``not retriever``가 아님: 빈 색인은 거짓(``__len__``)이지만 여전히 검색할 수 있다
-            return ()
-        try:
-            chunks = retriever.search(question, self._evidence_limit)
-        except Exception as error:  # 근거는 선택 사항이므로 답변을 절대 막지 않는다
-            logger.warning("clinical_evidence_failed error_type=%s", type(error).__name__)
-            return ()
-        if chunks:
-            logger.info(
-                "clinical_evidence_cited chunk_ids=%s unreviewed=%d",
-                ",".join(chunk.chunk_id for chunk in chunks),
-                sum(1 for chunk in chunks if chunk.review_status != "approved"),
-            )
-        return chunks
+        return search_evidence(retriever, question, self._evidence_limit)
 
     async def stream_prepared_snapshot(
         self, *, question: str, snapshot: Mapping[str, Any], reference_record: str | None = None,
@@ -220,114 +209,17 @@ class ClinicalChatService:
         except ClinicalChatProviderUnavailableError:
             logger.warning("dur_commentary_skipped operation=%s started=%s", request.operation, started)
 
-    async def _stream_verified(
+    def _stream_verified(
         self, request: OpenAIRequest, question: str, facts: Facts, *, has_notice: bool = False, fallback: bool = True,
     ) -> AsyncIterator[str]:
-        """``_stream_checked`` 스트림을 문장 단위로 검증해 통과한 문장만 내보낸다(``answer_verification``).
+        """앞부분 점검과 문장 검증을 거친 답변 스트림(공용 ``answer_stream.VerifiedStream.stream``, D-32)."""
+        return self._verified.stream(request, question, facts, has_notice=has_notice, fallback=fallback)
 
-        역할: 문장이 완성될 때마다 이 요청의 자료(``facts``)와 대조한다. 아직 아무것도 내보내지 않았을 때 걸리면 한 번 다시
-            요청하고, 내보내기 시작한 뒤(또는 다시 받은 답변에서) 걸리면 그 문장을 빼고 답변 끝에 생략 안내(``OMISSION_NOTE``)를
-            붙인다. 통과한 문장이 하나도 없으면 고정 안내 문장(``fallback``이 참일 때)을 보낸다. 끝나면 문장·제거·재요청 건수와
-            위반 종류만 로그로 남긴다(본문은 남기지 않음).
-        입력:
-            request: Provider 요청.
-            question: 질문 되풀이 비교에 쓸 질문.
-            facts: 검증 기준(``build_facts``).
-            has_notice: 답변 끝에 DUR 점검 블록이 붙는지(안내 문장을 고른다).
-            fallback: False면 통과한 문장이 없을 때 아무것도 내보내지 않는다(덧붙이는 해설용).
-        출력: 검증한 문장(조각) 비동기 반복자.
-        """
-        dropped: Counter[str] = Counter()  # 위반 종류별 건수(다시 요청한 첫 문장 포함, 로그용)
-        sent, omitted, regenerated = 0, 0, False
-        for attempt in (1, 2):
-            splitter, restart = SentenceSplitter(), False
-            deltas = self._stream_checked(request, question, has_notice=has_notice, fallback=fallback)
-            try:
-                async for delta in deltas:
-                    for sentence in splitter.feed(delta):
-                        if (problem := check_sentence(sentence, facts)) is None:
-                            sent += bool(sentence.strip())  # 빈 줄은 '이미 보낸 문장'으로 세지 않는다(첫 문장 재요청 판단)
-                            yield sentence
-                        elif sent == 0 and attempt == 1:
-                            restart = True
-                            dropped[problem] += 1
-                            break
-                        else:
-                            dropped[problem] += 1
-                            omitted += 1
-                    if restart:
-                        break
-                else:
-                    for sentence in splitter.flush():
-                        if (problem := check_sentence(sentence, facts)) is None:
-                            sent += bool(sentence.strip())
-                            yield sentence
-                        else:
-                            dropped[problem] += 1
-                            omitted += 1
-            finally:
-                if isinstance(deltas, AsyncGenerator):  # 버린 스트림의 연결을 닫는다
-                    await deltas.aclose()
-            if not restart:
-                break
-            regenerated = True
-            _log_rejected(request.operation, "unverified_opening", attempt)
-        if sent == 0 and fallback:
-            yield fallback_answer(has_notice=has_notice)
-        elif omitted and sent:
-            yield "\n\n" + OMISSION_NOTE
-        logger.info(
-            "answer_verified operation=%s sentences=%d dropped=%d regenerated=%s problems=%s",
-            request.operation, sent, sum(dropped.values()), regenerated, ",".join(sorted(dropped)) or "-",
-        )
-
-    async def _stream_checked(
+    def _stream_checked(
         self, request: OpenAIRequest, question: str, *, has_notice: bool = False, fallback: bool = True,
     ) -> AsyncIterator[str]:
-        """Provider 스트림 앞부분을 점검해 질문 되풀이를 잘라 내고, 쓸 수 없으면 한 번 다시 요청한다.
-
-        역할: 앞부분이 질문과 갈라질 때까지만 모아 두고(되풀이가 아니면 첫 조각을 바로 내보낸다), 아직 아무것도 내보내지
-            않았을 때만 다시 요청한다. 내보내기 시작한 뒤의 내용(내부 키 등)은 고칠 수 없다. 두 번 모두 쓸 수 없으면
-            오류 대신 고정 안내 문장(``fallback_answer``)을 한 조각으로 내보낸다.
-        입력:
-            request: Provider 요청.
-            question: 되풀이 비교에 쓸 질문.
-            has_notice: 답변 끝에 DUR 점검 블록이 붙는지(안내 문장을 고른다).
-            fallback: False면 두 번 모두 쓸 수 없을 때 안내 문장 없이 아무것도 내보내지 않는다(덧붙이는 해설용).
-        출력: 텍스트 조각 비동기 반복자.
-        """
-        problem = None
-        for attempt in (1, 2):
-            buffer, started = "", False
-            deltas = self._provider.stream(request)
-            try:
-                async for delta in deltas:
-                    if started:
-                        yield delta
-                        continue
-                    buffer += delta
-                    opening = check_opening(buffer, question)
-                    if opening.state == "bad":
-                        break
-                    if opening.state == "ok":
-                        started = True
-                        yield opening.text
-                else:
-                    if not started:
-                        opening = check_opening(buffer, question, final=True)
-                        if opening.state == "ok":
-                            started = True
-                            yield opening.text
-            finally:
-                if isinstance(deltas, AsyncGenerator):  # 버린 스트림의 연결을 닫는다
-                    await deltas.aclose()
-            if started:
-                return
-            problem = opening.problem
-            _log_rejected(request.operation, problem, attempt)
-        if fallback:
-            _log_fallback(request.operation, problem)
-            yield fallback_answer(has_notice=has_notice)
+        """앞부분 점검만 거친 답변 스트림(공용 ``answer_stream.VerifiedStream.checked``, D-32)."""
+        return self._verified.checked(request, question, has_notice=has_notice, fallback=fallback)
 
     def _chat_request(
         self, operation: str, question: str, snapshot: Mapping[str, Any], reference_record: str | None,
@@ -371,16 +263,6 @@ class ClinicalChatService:
         ))
 
 
-def _log_rejected(operation: str, problem: object, attempt: int) -> None:
-    """점검에서 걸린 답변을 기록한다(답변 본문·프롬프트는 남기지 않는다)."""
-    logger.warning("provider_answer_rejected operation=%s reason=%s attempt=%d", operation, problem, attempt)
-
-
-def _log_fallback(operation: str, problem: object) -> None:
-    """두 번 모두 쓸 수 없어 안내 문장으로 답한 요청을 기록한다(API 응답은 200이므로 이 로그로 집계한다)."""
-    logger.warning("provider_answer_fallback operation=%s reason=%s", operation, problem)
-
-
 def _server_answer(operation: str, question: str, notice: str | None) -> str | None:
     """DUR 점검만 묻는 질문이고 DUR 점검 블록이 있으면 모델 없이 만든 답변을, 아니면 ``None``을 돌려준다.
 
@@ -390,35 +272,3 @@ def _server_answer(operation: str, question: str, notice: str | None) -> str | N
         return None
     logger.info("server_answer operation=%s kind=dur_only", operation)
     return DUR_ONLY_ANSWER + notice
-
-
-def evidence_payload(chunks: Sequence[EvidenceChunk]) -> list[dict[str, object]]:
-    """프롬프트와 API 응답에 함께 쓰는 번호 붙은 근거(같은 번호 체계, 1부터).
-
-    ``priority: reference``는 같은 주제의 국내 기준에 밀린 해외 문단을 표시한다.
-    """
-    return [{"n": number, **chunk.as_dict()} for number, chunk in enumerate(chunks, start=1)]
-
-
-@contextmanager
-def _provider_failure(operation: str) -> Iterator[None]:
-    """감싼 블록의 Provider 실패를 분류해 로그로 남기고 서비스 오류로 바꾼다.
-
-    역할: 프롬프트·EMR·API Key 없이 작업 이름, 오류 타입, 사유(``OpenAIProviderError``면 그 메시지, 아니면
-        ``unexpected_provider_exception``)만 기록한다.
-    입력:
-        operation: 로그와 오류 메시지에 쓸 작업 이름.
-    출력: 없음(컨텍스트 매니저로 한 번 ``yield``).
-    예외: 블록에서 어떤 예외가 나도 ``ClinicalChatProviderUnavailableError``로 바꿔 던진다.
-    """
-    try:
-        yield
-    except Exception as error:
-        reason = str(error) if isinstance(error, OpenAIProviderError) else "unexpected_provider_exception"
-        logger.warning(
-            "ai_provider_failed operation=%s error_type=%s reason=%s",
-            operation,
-            type(error).__name__,
-            reason,
-        )
-        raise ClinicalChatProviderUnavailableError(f"{operation} is unavailable") from error

@@ -310,6 +310,24 @@ docker compose -f compose.yaml -f compose.observability.yaml up -d --no-build
 docker compose -f compose.yaml -f compose.observability.yaml logs --tail=100 phoenix
 ```
 
+### 7. 선택 사항: 일반 사용자 API(`consumer` 프로필)
+
+같은 이미지를 `AX_G_API_PROFILE=consumer`로 한 번 더 띄워 앱 백엔드용 API(건강 질의응답·처방전 분석, 명세 [contracts/consumer-api-spec.md](contracts/consumer-api-spec.md))를 연다. 배포 스크립트는 `--consumer`로 켠다(`./start-deployment.sh local --consumer`). 자체 모델이면 엔진에 맞는 `compose.consumer.<sglang|vllm>.yaml`도 스크립트가 고른다.
+
+```bash
+# 수동: OpenAI 구성
+docker compose -f compose.yaml -f compose.consumer.yaml up -d --no-build
+# 수동: SGLang 구성
+docker compose -f compose.yaml -f compose.sglang.yaml -f compose.consumer.yaml -f compose.consumer.sglang.yaml up -d --no-build
+curl --fail http://127.0.0.1:8510/ready
+```
+
+- 경계: `ax-g-consumer`는 `consumer-ingress`·`consumer-egress`·`consumer-inference`·`consumer-data` 네트워크에만 붙는다. 임상 API(`ax-g-ai`)·Redis·Bridge와 같은 네트워크가 없어 서로 접속할 수 없다. 임베딩 서버·DB·자체 모델 서버에는 consumer 네트워크가 더해진다.
+- 비밀값: `.env` 전체를 넘기지 않고 `OPENAI_API_KEY`·`CORPUS_DB_PASSWORD`(DB URL)·`AX_G_OCR_SECRET`만 이름으로 넘긴다. `AX_G_PATIENT_CONTEXT_REDIS_URL`이 들어가면 기동을 거부한다(fail-closed).
+- 포트: 기본 `127.0.0.1:8510`(`AX_G_CONSUMER_BIND`·`AX_G_CONSUMER_PORT`). 인증이 없으므로 다른 서버에 열 때는 앞단에서 TLS·인증·요청 제한을 둔다(승인 대상).
+- OCR: 기본 `AX_G_OCR_PROVIDER=none`이며 처방전 분석은 503이다(질의응답은 동작). NCP CLOVA OCR을 쓰려면 `.env`에 `AX_G_OCR_PROVIDER=ncp_clova`, `AX_G_OCR_URL`(APIGW Invoke URL), `AX_G_OCR_SECRET`을 둔다. 처방전 이미지(실명·주민번호 포함)가 외부로 나가므로 개인정보·보안 승인 후에만 켠다.
+- 로그: `consumer_prescription_analyzed medicines=… unmapped=… diseases=… alerts=… ocr_ms=…`(코드·원문 없음). 끄기: `docker compose <같은 -f 조합> stop ax-g-consumer`.
+
 ## 운영과 갱신
 
 - PostgreSQL의 `corpus-db` 볼륨은 말뭉치 및 DUR 데이터를 보관한다. `docker compose down`은 기본적으로 볼륨을 유지하며 `down -v`는 데이터를 삭제한다.

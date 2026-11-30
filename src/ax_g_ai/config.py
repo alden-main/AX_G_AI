@@ -255,6 +255,13 @@ class RuntimeSettings(_EnvironmentSettings):
             문장 단위로 보낸다). 문장 단위 ``delta``가 "멈춤 → 한 문장"으로 보이는 것을 글자가 이어 나오게 바꾼다(R-N14).
         stream_chunk_interval_ms: 조각 사이 기본 대기 시간(밀리초, 기본 25)이다. 한 문장을 나눠 보내는 시간은 1초를 넘지 않고,
             뒤에 보낼 내용이 쌓이면 대기를 줄인다. 첫 조각은 기다리지 않는다.
+        api_profile: 이 프로세스가 올릴 API(D-26). ``clinical``(기본)은 Bridge 전용 ``/internal/v1/...``, ``consumer``는 일반 사용자
+            ``/v1/consumer/...``다. ``consumer``는 환자 문맥 저장소를 만들지 않으므로 ``patient_context_redis_url``을 함께 주면 기동을 거부한다.
+        ocr_provider: 처방전 OCR(``consumer``, D-30). ``none``(기본)이면 처방전 분석이 503이다. ``ncp_clova``는 이미지를 NCP로 보낸다(승인 대상).
+        ocr_url: NCP CLOVA OCR APIGW Invoke URL(``ncp_clova``일 때 필수).
+        ocr_secret: ``X-OCR-SECRET`` 값(``ncp_clova``일 때 필수). 값은 로그에 쓰지 않는다.
+        ocr_timeout_seconds: OCR 요청 제한 시간(초, 기본 30). 재시도하지 않는다.
+        ocr_max_image_bytes: 처방전 이미지 최대 크기(바이트, 기본 10MB).
     """
 
     model_config = SettingsConfigDict(env_prefix="AX_G_")
@@ -285,6 +292,21 @@ class RuntimeSettings(_EnvironmentSettings):
     dependency_startup_wait_seconds: NonNegativeFloat = 0
     stream_chunk_chars: int = Field(default=4, ge=0, le=64)
     stream_chunk_interval_ms: int = Field(default=25, ge=1, le=500)
+    api_profile: Literal["clinical", "consumer"] = "clinical"
+    ocr_provider: Literal["none", "ncp_clova"] = "none"
+    ocr_url: HttpUrlText | None = None
+    ocr_secret: SecretStr | None = None
+    ocr_timeout_seconds: PositiveFloat = 30
+    ocr_max_image_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024)
+
+    @model_validator(mode="after")
+    def _profile_boundaries(self) -> RuntimeSettings:
+        """프로필 경계를 검사한다: 일반 사용자 프로세스는 임상 문맥 저장소에 닿지 않고, NCP OCR은 주소·비밀값이 있어야 한다."""
+        if self.api_profile == "consumer" and self.patient_context_redis_url is not None:
+            raise ValueError("AX_G_PATIENT_CONTEXT_REDIS_URL is not allowed with AX_G_API_PROFILE=consumer")
+        if self.ocr_provider == "ncp_clova" and (self.ocr_url is None or self.ocr_secret is None):
+            raise ValueError("AX_G_OCR_PROVIDER=ncp_clova requires AX_G_OCR_URL and AX_G_OCR_SECRET")
+        return self
 
 
 class LoaderSettings(_EnvironmentSettings):

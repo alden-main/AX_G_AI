@@ -136,6 +136,37 @@ class RuntimeSettingsTest(unittest.TestCase):
         self.assertNotIn("very-secret-key", str(raised.exception))
 
 
+class ProfileSettingsTest(unittest.TestCase):
+    """R-F33·R-F37: API 프로필과 OCR 설정의 기본값과 경계."""
+
+    def test_defaults_keep_the_clinical_profile_and_turn_ocr_off(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            result = RuntimeSettings.from_environment()
+        self.assertEqual((result.api_profile, result.ocr_provider, result.ocr_max_image_bytes), ("clinical", "none", 10 * 1024 * 1024))
+
+    def test_consumer_profile_refuses_the_patient_context_redis_url(self) -> None:
+        environment = {"AX_G_API_PROFILE": "consumer", "AX_G_PATIENT_CONTEXT_REDIS_URL": "redis://:s3cret@redis:6379/0"}
+        with patch.dict(os.environ, environment, clear=True), self.assertRaises(ConfigurationError) as raised:
+            RuntimeSettings.from_environment()
+        self.assertIn("AX_G_API_PROFILE=consumer", str(raised.exception))
+        self.assertNotIn("s3cret", str(raised.exception))
+        with patch.dict(os.environ, {"AX_G_API_PROFILE": "consumer"}, clear=True):
+            self.assertEqual(RuntimeSettings.from_environment().api_profile, "consumer")
+        with patch.dict(os.environ, {"AX_G_API_PROFILE": "public"}, clear=True), self.assertRaises(ConfigurationError):
+            RuntimeSettings.from_environment()
+
+    def test_ncp_ocr_requires_url_and_secret_and_hides_the_secret(self) -> None:
+        with patch.dict(os.environ, {"AX_G_OCR_PROVIDER": "ncp_clova", "AX_G_OCR_SECRET": "ocr-secret-value"}, clear=True), \
+                self.assertRaises(ConfigurationError) as raised:
+            RuntimeSettings.from_environment()
+        self.assertNotIn("ocr-secret-value", str(raised.exception))
+        environment = {"AX_G_OCR_PROVIDER": "ncp_clova", "AX_G_OCR_URL": "https://ocr.example/general", "AX_G_OCR_SECRET": "x"}
+        with patch.dict(os.environ, environment, clear=True):
+            self.assertEqual(RuntimeSettings.from_environment().ocr_provider, "ncp_clova")
+        with patch.dict(os.environ, {**environment, "AX_G_OCR_URL": "ftp://ocr"}, clear=True), self.assertRaises(ConfigurationError):
+            RuntimeSettings.from_environment()
+
+
 class LoaderSettingsTest(unittest.TestCase):
     def test_defaults_and_shared_variable_names(self) -> None:
         with patch.dict(os.environ, {"AX_G_CORPUS_DATABASE_URL": "postgresql://u:secret@db/x"}, clear=True):

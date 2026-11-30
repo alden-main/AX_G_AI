@@ -368,6 +368,13 @@ class DurChecker:
     def dataset_id(self) -> int | None:
         return self._tables.dataset_id
 
+    def product(self, code: str | None) -> Row | None:
+        """9자리 보험 제품코드 하나의 DUR 제품 행(``product_name``·``ingredient_code``·``ingredient_name``). 없으면 ``None``.
+
+        역할: 처방전 분석(D-29)이 OCR로 읽은 코드를 출처 있는 제품명·성분명과 대조할 때 쓴다(이름으로 추정하지 않는다).
+        """
+        return self._tables.products.get(code.strip()) if code and code.strip() else None
+
     def find_drugs(self, text: str) -> tuple[ProposedDrug, ...]:
         """``text``(채팅 질문이나 메모)에 나온 약을 DUR 성분코드에 맞춰 돌려준다."""
         return self._names.find(text) if text else ()

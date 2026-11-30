@@ -15,10 +15,11 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -30,6 +31,7 @@ from ax_g_ai.jsonl import read_jsonl
 from ax_g_ai.services.term_matcher import TermMatcher
 
 _K1, _B = 1.2, 0.75
+logger = logging.getLogger("uvicorn.error")
 _CONCEPT_BONUS = 4.0
 _CHAPTER_WEIGHT = 0.5   # 같은 장의 다른 문단에만 있는 용어(예: 진단 문단에만 나오는 "ALS")
 _MIN_SCORE = 9.0
@@ -146,6 +148,41 @@ class EvidenceRetriever(Protocol):
     """
 
     def search(self, question: str, limit: int) -> tuple[EvidenceChunk, ...]: ...
+
+
+def evidence_payload(chunks: Sequence[EvidenceChunk]) -> list[dict[str, object]]:
+    """프롬프트와 API 응답에 함께 쓰는 번호 붙은 근거(같은 번호 체계, 1부터).
+
+    ``priority: reference``는 같은 주제의 국내 기준에 밀린 해외 문단을 표시한다.
+    """
+    return [{"n": number, **chunk.as_dict()} for number, chunk in enumerate(chunks, start=1)]
+
+
+def search_evidence(retriever: EvidenceRetriever | None, question: str, limit: int) -> tuple[EvidenceChunk, ...]:
+    """``question``에 인용할 근거를 ``retriever``(요청의 말뭉치 스냅샷)에서 찾는다(D-32, 임상·일반 사용자 공용).
+
+    역할: ``limit``개까지 검색하고, 검색 실패는 경고 로그만 남기고 빈 결과로 넘긴다(근거는 선택 사항).
+        로그에는 문단 id와 미검수 개수만 남긴다.
+    입력:
+        retriever: 스냅샷의 근거 검색기. ``None``이면 검색하지 않는다.
+        question: 검색할 질문 텍스트.
+        limit: 최대 문단 수.
+    출력: 인용할 ``EvidenceChunk`` 튜플(없으면 빈 튜플).
+    """
+    if retriever is None:  # ``not retriever``가 아님: 빈 색인은 거짓(``__len__``)이지만 여전히 검색할 수 있다
+        return ()
+    try:
+        chunks = retriever.search(question, limit)
+    except Exception as error:  # 근거는 선택 사항이므로 답변을 절대 막지 않는다
+        logger.warning("clinical_evidence_failed error_type=%s", type(error).__name__)
+        return ()
+    if chunks:
+        logger.info(
+            "clinical_evidence_cited chunk_ids=%s unreviewed=%d",
+            ",".join(chunk.chunk_id for chunk in chunks),
+            sum(1 for chunk in chunks if chunk.review_status != "approved"),
+        )
+    return chunks
 
 
 class InMemoryEvidenceIndex:
