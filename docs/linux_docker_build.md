@@ -325,8 +325,50 @@ curl --fail http://127.0.0.1:8510/ready
 - 경계: `ax-g-consumer`는 `consumer-ingress`·`consumer-egress`·`consumer-inference`·`consumer-data` 네트워크에만 붙는다. 임상 API(`ax-g-ai`)·Redis·Bridge와 같은 네트워크가 없어 서로 접속할 수 없다. 임베딩 서버·DB·자체 모델 서버에는 consumer 네트워크가 더해진다.
 - 비밀값: `.env` 전체를 넘기지 않고 `OPENAI_API_KEY`·`CORPUS_DB_PASSWORD`(DB URL)·`AX_G_OCR_SECRET`만 이름으로 넘긴다. `AX_G_PATIENT_CONTEXT_REDIS_URL`이 들어가면 기동을 거부한다(fail-closed).
 - 포트: 기본 `127.0.0.1:8510`(`AX_G_CONSUMER_BIND`·`AX_G_CONSUMER_PORT`). 인증이 없으므로 다른 서버에 열 때는 앞단에서 TLS·인증·요청 제한을 둔다(승인 대상).
-- OCR: 기본 `AX_G_OCR_PROVIDER=none`이며 처방전 분석은 503이다(질의응답은 동작). NCP CLOVA OCR을 쓰려면 `.env`에 `AX_G_OCR_PROVIDER=ncp_clova`, `AX_G_OCR_URL`(APIGW Invoke URL), `AX_G_OCR_SECRET`을 둔다. 처방전 이미지(실명·주민번호 포함)가 외부로 나가므로 개인정보·보안 승인 후에만 켠다.
-- 로그: `consumer_prescription_analyzed medicines=… unmapped=… diseases=… alerts=… ocr_ms=…`(코드·원문 없음). 끄기: `docker compose <같은 -f 조합> stop ax-g-consumer`.
+- OCR: compose 기본은 `AX_G_OCR_PROVIDER=openai`(OpenAI 비전 모델 `AX_G_OCR_MODEL`, 기본 `gpt-5-mini`)다. 키는 `AX_G_OCR_SECRET`, 비어 있으면 `OPENAI_API_KEY`를 쓰므로 자체 모델(`sglang`·`vllm`) 모드에서도 `.env`에 `OPENAI_API_KEY`가 있으면 OCR이 켜진다. 키가 없으면 `ocr_unavailable provider=openai reason=no_api_key` 경고와 함께 처방전 분석만 503이다(질의응답은 동작, `/ready`의 `ocr: not_configured`). 처방전 이미지(실명·주민번호 포함)가 OpenAI로 나간다. 다른 엔진: `ncp_clova`(`AX_G_OCR_URL`, `AX_G_OCR_SECRET` 필수), `none`(끔), OpenAI 호환 비전 엔진은 `openai` + `AX_G_OCR_URL`(API 기준 주소).
+- 로그: `consumer_prescription_analyzed medicines=… unmapped=… diseases=… alerts=… ocr_ms=…`, `ocr_usage provider=openai input_tokens=… output_tokens=…`(코드·원문 없음). 끄기: `docker compose <같은 -f 조합> stop ax-g-consumer`.
+
+#### 공개 약·상병 데이터(처방전 설명용, 선택)
+
+처방전 분석은 이 데이터가 있으면 약마다 효능·사용법·주의사항·상호작용·부작용과 상병 한글명, 용도 요약을 붙인다. 없으면 DUR 목록의 제품명·성분명만 쓴다. 원본은 개발 PC에서 받아 스냅샷으로 만든 뒤 이미지에 넣는다(원본 폴더 `drug_info/`는 저장소·이미지에 넣지 않는다).
+
+| 원천 | 받는 곳 | 이용 조건 | 파일 |
+|---|---|---|---|
+| 심평원 약가마스터 의약품표준코드 | [공공데이터포털 15067462](https://www.data.go.kr/data/15067462/fileData.do) → 다운로드(CSV) | 공공누리 제1유형(출처표시) | `drug_info/`에 그대로 둔다 |
+| 심평원 상병마스터 | [공공데이터포털 15067467](https://www.data.go.kr/data/15067467/fileData.do) → 다운로드(CSV) | 공공누리 제1유형(출처표시) | `drug_info/`에 그대로 둔다 |
+| 식약처 의약품개요정보(e약은요) | [공공데이터포털 15075057](https://www.data.go.kr/data/15075057/openapi.do) 활용신청 → 일반 인증키(Decoding) | 이용허락범위 제한 없음 | 아래 받기 명령으로 `drug_info/easy_drug.jsonl` |
+
+```bash
+# 개발 PC(프로젝트 루트). 파일 이름은 상관없다(헤더로 판별, UTF-8·cp949 모두 읽음). 세 가지 중 일부만 있어도 된다.
+MFDS_SERVICE_KEY='<일반 인증키(Decoding)>' uv run ax-g-ai-fetch-easy-drug --output drug_info/easy_drug.jsonl
+uv run ax-g-ai-build-drug-info --input drug_info --output data/drug_info --replace
+# 출력의 "제외" 줄: 9자리가 아닌 제품코드, 품목기준코드가 여럿인 제품코드 등. 이후 이미지를 다시 빌드·배포한다.
+```
+
+- 적재: `--consumer` 기동 시 일회성 `drug-info-loader`가 `drug_info` 스키마에 적재·활성화하고, 끝난 뒤 `ax-g-consumer`가 기동하며 한 번 읽는다(`drug_info_loaded … easy_drug=…` 로그, `/ready`의 `drug_info`). 스냅샷이 없으면 `drug_info snapshot not found; skipped`로 끝나고 기존처럼 동작한다.
+- 새 데이터는 `ax-g-consumer` 재기동 때 반영된다. 롤백: `docker compose <같은 -f 조합> run --rm drug-info-loader --activate <dataset_id>` 후 `ax-g-consumer` 재기동. 끄기: `AX_G_DRUG_INFO_ENABLED=false`.
+- 확인할 점: 빌드 뒤 처방전의 9자리 코드가 약가마스터 `제품코드(개정후)`와 맞는지 실제 처방전 몇 건으로 확인한다(맞지 않으면 설명 정보 없이 이름·성분만 나온다). e약은요는 주로 일반의약품이라 전문의약품은 설명이 없을 수 있다.
+
+### 8. 선택 사항: 의료진 음성 입력(STT)
+
+임상 API의 `POST /internal/v1/transcriptions`(명세 [contracts/bridge-ai-api-spec.md](contracts/bridge-ai-api-spec.md) "음성 질의 전사")는 의사 음성을 비식별화한 전사문으로 돌려준다. 기본은 꺼짐(`AX_G_STT_PROVIDER=none`, 전사 API 503)이며 다른 엔드포인트에는 영향이 없다. 켜고 끄는 값은 셸 또는 서버의 `.env`에 두고 `ax-g-ai`만 다시 만든다.
+
+```bash
+# OpenAI 전사 API(GPU 없는 서버). 의사 음성(환자 이름 발화 포함 가능)이 OpenAI로 나간다.
+AX_G_STT_PROVIDER=openai docker compose -f compose.yaml up -d --no-build ax-g-ai
+# 별도 GPU 서버의 Whisper(OpenAI 전사 API 형식, 예: vLLM). OpenAI 키는 보내지 않는다.
+AX_G_STT_PROVIDER=openai_compatible AX_G_STT_URL=http://<GPU 서버>:8000/v1 AX_G_STT_MODEL=<서버가 띄운 모델 이름> \
+  AX_G_STT_REQUIRE_LOCAL=true docker compose -f compose.yaml up -d --no-build ax-g-ai
+# 끄기
+AX_G_STT_PROVIDER=none docker compose -f compose.yaml up -d --no-build ax-g-ai
+curl --fail http://127.0.0.1:8500/ready   # "stt": "configured" 또는 "disabled"
+```
+
+- 키: `openai`는 `.env`의 `AX_G_STT_SECRET`, 비어 있으면 `OPENAI_API_KEY`. 키가 없으면 `stt_unavailable provider=openai reason=no_api_key` 경고 후 전사 API만 503이다. `openai_compatible`은 GPU 서버를 `--api-key`로 띄운 경우에만 `AX_G_STT_SECRET`을 채운다.
+- 모델: `openai` 기본 `gpt-4o-transcribe`(`AX_G_STT_MODEL`로 바꿈). `openai_compatible`은 URL·모델이 없으면 기동을 거부한다(fail-closed). `AX_G_STT_REQUIRE_LOCAL=true`면 `openai` 설정을 거부한다.
+- GPU 서버: 이 저장소의 compose는 Whisper 서버를 만들지 않는다. GPU 서버에서 운영자가 띄우고, 포트는 API 서버에서만 닿게 방화벽으로 막는다. API 컨테이너는 기존 `ai-provider-egress` 네트워크로 나간다. 브라우저 녹음 형식(`webm`/opus)을 그 서버가 읽는지 표본 파일로 먼저 확인한다. 읽지 못하면 Bridge 녹음을 `wav`·`ogg`로 바꾸거나 ffmpeg가 있는 서버를 쓴다.
+- 그 밖의 값(셸 또는 `.env`): `AX_G_STT_TIMEOUT_SECONDS`(기본 30, 재시도 없음), `AX_G_STT_MAX_AUDIO_BYTES`(기본 10MB, 상한 25MB), `AX_G_STT_PROMPT`(문맥 힌트 200자 이하, 기본은 검사 약어·성분명 목록).
+- 로그: `stt_usage provider=… model=… prompt_version=… audio_bytes=… duration_ms=… chars=… removed_segments=… redactions=…`, `stt_failed reason=…`, `stt_no_speech`(음성·전사문 없음). 사용량 확인: `docker compose logs ax-g-ai | grep stt_usage`.
 
 ## 운영과 갱신
 

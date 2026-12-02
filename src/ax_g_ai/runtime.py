@@ -33,7 +33,8 @@ from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, CorpusSource, Stati
 from ax_g_ai.services.drug_info import DrugInfo
 from ax_g_ai.services.emr_mapping import SiteCodeMap
 from ax_g_ai.services.patient_context_store import ContextStore, PatientContextStore
-from ax_g_ai.services.ports import OcrClient
+from ax_g_ai.services.ports import OcrClient, SpeechToTextClient
+from ax_g_ai.services.speech import SpeechTranscriber
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -63,7 +64,11 @@ def create_runtime_app() -> FastAPI:
     logger.info("ai_tracing enabled=%s content=%s", instrumentation is not None, instrumentation is not None and ai_settings.trace_content)
     if runtime_settings.api_profile == "consumer":
         return _consumer_app(ai_settings, runtime_settings, lookup, corpus, instrumentation)
-    logger.info("api_profile profile=clinical")
+    speech = _speech_transcriber(runtime_settings)
+    closers: list[Callable[[], object]] = [corpus.close]
+    if speech is not None:
+        closers.append(speech.client.aclose)
+    logger.info("api_profile profile=clinical stt=%s", runtime_settings.stt_provider if speech is not None else "none")
     return create_app(
         ClinicalChatService(
             build_provider_client(ai_settings, instrumentation=instrumentation), lookup, evidence_limit=runtime_settings.evidence_max_chunks,
@@ -73,8 +78,9 @@ def create_runtime_app() -> FastAPI:
         RawEmrPayloadMapper(lookup),
         _context_store(runtime_settings),
         corpus=corpus,
-        on_shutdown=(corpus.close,),
+        on_shutdown=closers,
         stream_pacing=_stream_pacing(runtime_settings),
+        speech=speech,
     )
 
 
@@ -155,6 +161,40 @@ def _openai_ocr_client(settings: RuntimeSettings) -> OcrClient | None:
     from ax_g_ai.adapters.openai_ocr import OpenAIOcrClient
 
     return OpenAIOcrClient(api_key, settings.ocr_model, base_url=settings.ocr_url, timeout_seconds=settings.ocr_timeout_seconds)
+
+
+def _speech_transcriber(settings: RuntimeSettings) -> SpeechTranscriber | None:
+    """의료진 음성 질의 전사(D-36, D-37). 꺼져 있거나(``none``) ``openai`` 키가 없으면 만들지 않는다(전사 API 503)."""
+    client = _stt_client(settings)
+    if client is None:
+        return None
+    from ax_g_ai.prompts.speech import DEFAULT_STT_PROMPT, STT_PROMPT_VERSION
+
+    prompt, version = (settings.stt_prompt, "custom") if settings.stt_prompt else (DEFAULT_STT_PROMPT, STT_PROMPT_VERSION)
+    return SpeechTranscriber(client, prompt=prompt, prompt_version=version, max_audio_bytes=settings.stt_max_audio_bytes)
+
+
+def _stt_client(settings: RuntimeSettings) -> SpeechToTextClient | None:
+    """STT 클라이언트. ``openai``는 OpenAI(키: ``AX_G_STT_SECRET`` → ``OPENAI_API_KEY``), ``openai_compatible``은 로컬 Whisper 서버다.
+
+    로컬 서버에는 OpenAI 키를 보내지 않는다(``AX_G_STT_SECRET``이 없으면 ``EMPTY``). 설정 검증이 로컬 서버의 주소·모델을 보장한다.
+    """
+    if settings.stt_provider == "none":
+        return None
+    from ax_g_ai.adapters.openai_stt import DEFAULT_STT_MODEL, OpenAISpeechToTextClient
+
+    secret = settings.stt_secret.get_secret_value() if settings.stt_secret else ""
+    if settings.stt_provider == "openai":
+        api_key = secret or os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            logger.warning("stt_unavailable provider=openai reason=no_api_key")
+            return None
+        model = settings.stt_model or DEFAULT_STT_MODEL
+    else:
+        api_key, model = secret or "EMPTY", settings.stt_model or ""
+    return OpenAISpeechToTextClient(
+        api_key, model, base_url=settings.stt_url, timeout_seconds=settings.stt_timeout_seconds, provider=settings.stt_provider,
+    )
 
 
 def _stream_pacing(settings: RuntimeSettings) -> StreamPacing | None:

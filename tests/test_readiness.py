@@ -52,6 +52,7 @@ class ReadinessTest(unittest.TestCase):
             "patient_context_store": {"backend": "memory", "reachable": True},
             "corpus": {"backend": "none", "database_reachable": None, "release_id": None, "evidence_chunks": 0, "rules": 0,
                        "dur_dataset_id": None},
+            "stt": "disabled",  # R-N20: 음성 입력은 선택 기능이라 보고만 하고 준비 판정에 쓰지 않는다
         })
 
     def test_configured_app_with_the_file_corpus_is_ready(self) -> None:

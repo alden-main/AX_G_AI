@@ -69,3 +69,31 @@ class PrescriptionNotReadableError(ValueError):
 
     역할: 일반 사용자 API에서 422 ``PRESCRIPTION_NOT_READABLE``로 바뀐다(D-29).
     """
+
+
+class SttUnavailableError(RuntimeError):
+    """음성 인식이 꺼져 있거나(``AX_G_STT_PROVIDER=none``) 키가 없어 STT 클라이언트가 없다.
+
+    역할: 임상 API에서 503 ``STT_UNAVAILABLE``로 바뀐다(D-37).
+    """
+
+
+class SttFailedError(RuntimeError):
+    """STT 호출·응답·전사문 비식별화가 실패했다.
+
+    역할: 임상 API에서 502 ``STT_FAILED``로 바뀐다. 메시지는 분류 문자열만 담는다(음성·전사문·비밀값 없음, D-36).
+    """
+
+
+class InvalidAudioError(ValueError):
+    """음성 base64·크기·형식 서명이 올바르지 않다.
+
+    역할: 임상 API에서 400 ``INVALID_AUDIO``로 바뀐다. 메시지는 분류 문자열만 담는다(D-37).
+    """
+
+
+class SpeechNotRecognizedError(ValueError):
+    """전사문을 정리한 뒤 남은 말이 없다(무음·환각 문구뿐).
+
+    역할: 임상 API에서 422 ``SPEECH_NOT_RECOGNIZED``로 바뀐다(D-37, D-38).
+    """

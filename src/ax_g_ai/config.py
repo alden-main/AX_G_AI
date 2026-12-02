@@ -266,6 +266,16 @@ class RuntimeSettings(_EnvironmentSettings):
             DB나 활성 데이터셋이 없으면 경고 후 끈다. 출처 있는 데이터라 ``attributed_sources_only``와 관계없이 쓴다.
         ocr_timeout_seconds: OCR 요청 제한 시간(초, 기본 30). 재시도하지 않는다.
         ocr_max_image_bytes: 처방전 이미지 최대 크기(바이트, 기본 10MB).
+        stt_provider: 의료진 음성 질의 전사(``clinical``, D-36). ``none``(코드 기본)이면 음성 입력을 끄고 전사 API가 503이다.
+            ``openai``는 OpenAI 전사 API, ``openai_compatible``은 같은 형식의 로컬 Whisper 서버(별도 GPU 서버)로 음성을 보낸다.
+        stt_url: ``openai_compatible``의 API 기준 주소(필수, 예: ``http://gpu-host:8000/v1``). ``openai``는 OpenAI 호환 주소로 바꿀 때만.
+        stt_secret: STT API 키. ``openai``는 없으면 ``OPENAI_API_KEY``를 쓰고, ``openai_compatible``은 OpenAI 키를 쓰지 않는다
+            (로컬 서버로 OpenAI 키가 나가지 않게). 값은 로그에 쓰지 않는다.
+        stt_model: ``openai``는 기본 ``gpt-4o-transcribe``, ``openai_compatible``은 서버가 띄운 모델 이름(필수).
+        stt_timeout_seconds: STT 요청 제한 시간(초, 기본 30). 재시도하지 않는다.
+        stt_max_audio_bytes: 음성 최대 크기(바이트, 기본 10MB, 상한 25MB — OpenAI 전사 API 업로드 상한).
+        stt_prompt: STT 문맥 힌트(D-39, 최대 200자). 없으면 ``prompts.speech.DEFAULT_STT_PROMPT``. 환자 정보를 넣지 않는다.
+        stt_require_local: 원본 음성이 외부(OpenAI)로 나가지 않게 ``openai`` 설정을 기동 거부한다(R-N19).
     """
 
     model_config = SettingsConfigDict(env_prefix="AX_G_")
@@ -304,14 +314,26 @@ class RuntimeSettings(_EnvironmentSettings):
     ocr_timeout_seconds: PositiveFloat = 30
     ocr_max_image_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024)
     drug_info_enabled: bool = True
+    stt_provider: Literal["none", "openai", "openai_compatible"] = "none"
+    stt_url: HttpUrlText | None = None
+    stt_secret: SecretStr | None = None
+    stt_model: str | None = None
+    stt_timeout_seconds: PositiveFloat = 30
+    stt_max_audio_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=25 * 1024 * 1024)
+    stt_prompt: Annotated[str, Field(max_length=200)] | None = None
+    stt_require_local: bool = False
 
     @model_validator(mode="after")
     def _profile_boundaries(self) -> RuntimeSettings:
-        """프로필 경계를 검사한다: 일반 사용자 프로세스는 임상 문맥 저장소에 닿지 않고, NCP OCR은 주소·비밀값이 있어야 한다."""
+        """프로필 경계를 검사한다: 일반 사용자 프로세스는 임상 문맥 저장소에 닿지 않고, NCP OCR은 주소·비밀값, 로컬 STT는 주소·모델이 있어야 한다."""
         if self.api_profile == "consumer" and self.patient_context_redis_url is not None:
             raise ValueError("AX_G_PATIENT_CONTEXT_REDIS_URL is not allowed with AX_G_API_PROFILE=consumer")
         if self.ocr_provider == "ncp_clova" and (self.ocr_url is None or self.ocr_secret is None):
             raise ValueError("AX_G_OCR_PROVIDER=ncp_clova requires AX_G_OCR_URL and AX_G_OCR_SECRET")
+        if self.stt_provider == "openai_compatible" and (self.stt_url is None or not self.stt_model):
+            raise ValueError("AX_G_STT_PROVIDER=openai_compatible requires AX_G_STT_URL and AX_G_STT_MODEL")
+        if self.stt_require_local and self.stt_provider == "openai":
+            raise ValueError("AX_G_STT_REQUIRE_LOCAL does not allow AX_G_STT_PROVIDER=openai")
         return self
 
 

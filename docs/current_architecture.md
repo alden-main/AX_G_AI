@@ -26,10 +26,16 @@ flowchart LR
     Chat -->|고정 지시 + 비식별 문맥 + 근거| SDK[OpenAI SDK\n연결 풀·재시도·SSE]
     SDK --> Provider[OpenAI Responses /\nvLLM·SGLang Chat Completions]
     API -->|JSON 또는 SSE| Bridge
+    Bridge -.POST /transcriptions\n음성(선택 기능).-> API
+    API -.-> Speech[services/speech\n정리·비식별화] -.-> STT[OpenAI 전사 API /\nGPU 서버 Whisper]
 ```
 
 Docker 구성에서는 `bridge-ai` 내부 네트워크가 Bridge와 AX-G AI를 연결하고,
-`ai-provider-egress`는 AX-G AI가 Provider를 호출할 때만 쓴다.
+`ai-provider-egress`는 AX-G AI가 Provider를 호출할 때만 쓴다(음성 입력을 켜면 OpenAI 전사 API·GPU 서버 Whisper 호출도 이 네트워크로 나간다).
+
+음성 입력(`POST /internal/v1/transcriptions`, 2026-12-03 추가)은 기본 꺼짐인 선택 기능이다. 음성을 STT 엔진으로 보내 받은 전사문에서
+알려진 자막 환각·반복을 지우고 식별정보를 `[이름]` 등으로 바꿔 JSON으로 돌려준다. 답변은 만들지 않으며, 의사가 확인한 전사문을
+Bridge가 기존 채팅·추천 API의 `question`으로 보낸다.
 
 ## 모듈 구성
 
@@ -70,6 +76,9 @@ Docker 구성에서는 `bridge-ai` 내부 네트워크가 Bridge와 AX-G AI를 �
 | 저장소 | `corpus_store/migrations/`, `dur_store/migrations/` | 스키마 마이그레이션(`0001_initial.sql`부터). 적용한 파일은 고치지 않고 새 번호를 추가 |
 | 도구 | `reference_data.py` | 기존 약품·상병 Pickle을 검증한 뒤 참조 SQLite로 변환(`ax-g-ai-reference-db`) |
 | 프롬프트 | `prompts/clinical.py` | 고정 지시와 입력 템플릿 |
+| 서비스 | `services/speech.py` | 음성 질의 전사: base64·크기·형식 서명 검사, STT 포트 호출, 알려진 자막 환각 문장·반복 루프 제거, 전사문 비식별화(`[이름]`·`[전화번호]` 등, 음성 경로 전용). EMR 변환기·문맥 저장소·답변 생성을 import하지 않음 |
+| 어댑터 | `adapters/openai_stt.py` | `services/ports.py`의 `SpeechToTextClient` 구현. OpenAI 전사 API와 같은 형식의 로컬 Whisper(`base_url`)를 한 클라이언트로 호출(재시도 없음) |
+| 프롬프트 | `prompts/speech.py` | STT 문맥 힌트(검사 약어·성분명, 200자 이하, 환자 정보 없음) |
 | 공통 | `errors.py` | API가 HTTP 상태로 바꾸는 도메인 예외 |
 
 ## 동시성과 성능 특성
@@ -206,6 +215,7 @@ sequenceDiagram
 | DUR 처방 점검 | `AX_G_DUR_ENABLED`(기본 true). 말뭉치와 같은 PostgreSQL의 `dur` 스키마(데이터셋·제품·병용·연령·임부·노인주의 표)에서 활성 데이터셋을 시작 시 메모리로 읽음. 심평원 DUR CSV → `ax-g-ai-build-dur`(스냅샷 `data/dur`, 이미지 포함) → compose `dur-loader`(`ax-g-ai-load-dur`)가 적재·활성화. EMR 처방 제품코드로 병용금기·연령금기·임부금기·노인주의를 점검해 `assessment.medication_alerts`로 반환. 질문에 적힌 추가 약("○○ 추가해도 되나")은 성분명(영문 염 제외 이름·한글 제품 성분명)으로 단일 성분 제품코드를 찾아 `proposed: true`로 함께 점검. 이미 복용 중인 성분이면 건너뜀(복합제는 구성 성분 단위로 비교) | 현재 처방은 제품코드 일치만 사용(이름 추정 없음), 미일치는 `unmapped`. 질문의 약 이름은 단일 성분만 인식하고 복합제·여러 성분을 가리키는 단어는 인식하지 않음. 같은 성분으로 합친 표기·염 단어 목록은 약사 검토 대상([dur_name_matching_review.md](dur_name_matching_review.md) 7절). DB·활성 데이터셋이 없으면 경고 후 끔(파일 대체 없음). 새 데이터셋은 말뭉치 릴리스와 같은 주기로 자동 반영(스냅샷 교체), 롤백은 `--activate`. 용량주의·투여기간주의는 원본 파일 확보 후 추가. 공공누리 제1유형 — 출처 표시 |
 | 추천 진단·검사(2단계) | `AX_G_CLINICAL_RULES_ENABLED`(기본 true). 말뭉치 진단·검사·협진·추적 규칙을 근거와 같은 게이트로 불러오고(DB 활성 릴리스 → 파일), EMR 준비 시 `emr_mapping`으로 개념 사실(검사값·KCD·성분)을 만들어 문맥에 함께 보관. `/internal/v1/clinical-recommendations/stream`에서 3값 논리로 평가해 `met`/`possible` 항목·근거 번호·출처·검수 표시를 반환하고 LLM이 의견을 작성. 병원 코드 매핑은 `AX_G_SITE_CODE_MAP_PATH` | 미검수 규칙은 `AX_G_EVIDENCE_INCLUDE_UNREVIEWED`일 때만. `clinical_note`는 매퍼를 거치지 않고 Provider로 감(소견 키 추출 + 의견 생성). 규칙은 근거와 같은 스냅샷으로 새 릴리스를 자동 반영. 로그에는 건수만 |
 | 약물 용량 참고(3단계) | `AX_G_CLINICAL_DOSES_ENABLED`(코드 기본 false). 말뭉치 `dose_rules`를 현재 처방 약(성분·약효군 일치)과 요청 `dose_drugs`에 적용: 체중 공식(`clinical_dosing`의 안전한 계산식 해석기, `eval` 없음), eGFR·CrCl 구간 용량, 용량 조건 규칙(3값), 처방 1일 용량(`dosage`×`frequency`, mg 단위·1일 간격만)과 구간 1일 최대 대조. `assessment.dose_assessments`로 반환하고 LLM은 `용량 참고`로 입력값과 함께 씀 | 2단계와 같은 게이트·검수 표시·출처. 18세 미만·나이 미상은 계산하지 않음. 입력이 없으면 추정하지 않고 `missing`. 출처가 국외이면 `notice`(국내 허가 미대조). 용량 근거 문단은 2단계 근거 상한과 별도로 최대 6개 더 붙임. 치료 선택(`treatment.jsonl`)과 요법만 있는 규칙(약 하나에 묶이지 않음)은 쓰지 않음 |
+| 음성 입력(선택) | `AX_G_STT_PROVIDER`(기본 `none`): `openai`(OpenAI 전사 API, 키 `AX_G_STT_SECRET` → `OPENAI_API_KEY`) 또는 `openai_compatible`(GPU 서버 Whisper, OpenAI 키를 보내지 않음). 응답에는 비식별화한 전사문만 담고, 음성·전사문은 저장·로그하지 않음(`stt_usage`는 건수·시간만). `/ready`의 `stt`는 보고만 함 | `openai`면 비식별화 전 원본 음성이 OpenAI로 나감. 전사문 비식별화는 규칙 기반이라 문맥 없이 말한 이름은 못 가림 — 의사 확인이 마지막 방어선. 키보드 질문은 여전히 Bridge가 식별정보를 관리 |
 | 오류 | 도메인 예외 타입을 예외 처리기에서 안전한 코드로 변환. 설정 오류는 필드명·사유만 로그 | Provider 원문 오류와 API Key를 응답·로그에 노출하지 않음 |
 
 ## 운영 수준 확장 시 다시 설계할 부분
@@ -243,6 +253,7 @@ API 응답 본문은 Pydantic 모델(`ClinicalChatResponseBody`, `EmrSummaryResp
 - DUR: `src/ax_g_ai/services/dur_check.py`, `src/ax_g_ai/dur_store/`, `docs/dur_name_matching_review.md`
 - 저장소·스키마: `src/ax_g_ai/pg_release.py`, `src/ax_g_ai/*/migrations/`, `docs/clinical_corpus_postgres.md`
 - Provider 경계: `src/ax_g_ai/services/ports.py`(정의), `src/ax_g_ai/adapters/openai.py`, `src/ax_g_ai/adapters/provider.py`(구현·선택), `src/ax_g_ai/adapters/telemetry.py`(추적)
+- 음성 입력: `src/ax_g_ai/services/speech.py`, `src/ax_g_ai/adapters/openai_stt.py`, `src/ax_g_ai/prompts/speech.py`
 - API 계약: `docs/contracts/bridge-ai-api-spec.md`
 - 배포: `docs/linux_docker_build.md`, `compose.yaml`, `compose.redis.yaml`(공유 문맥 저장소), `compose.vllm.yaml`·`compose.sglang.yaml`(자체 호스팅 Provider)
 

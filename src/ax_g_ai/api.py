@@ -3,8 +3,8 @@
 설계상 위치: HTTP 계층. ``runtime.create_runtime_app``(운영)과 테스트가 ``create_app``으로 앱을 만들고, Bridge 서버가
 ``/internal/v1/...`` 엔드포인트를 호출한다. 요청·응답 모델과 예외 → 오류 코드 변환도 이 파일에 있다.
 
-역할: 환자 문맥 준비, EMR 1회 요약, 임상 채팅, 추천 의견(SSE ``/stream``)과 ``/health``·``/ready``, 추천 소견 목록을
-제공한다. Bridge가 스트리밍만 쓰므로 JSON 응답 엔드포인트는 두지 않는다. 모든 엔드포인트는 ``async``다. Provider 응답을 기다리는 동안 스레드를 점유하지 않으므로
+역할: 환자 문맥 준비, EMR 1회 요약, 임상 채팅, 추천 의견(SSE ``/stream``)과 ``/health``·``/ready``, 추천 소견 목록,
+선택 기능인 의료진 음성 질의 전사(JSON, D-37)를 제공한다. Bridge가 스트리밍만 쓰므로 JSON 응답 엔드포인트는 두지 않는다. 모든 엔드포인트는 ``async``다. Provider 응답을 기다리는 동안 스레드를 점유하지 않으므로
 동시 요청 수가 스레드풀 크기(기본 40)에 묶이지 않고, ``/health``도 지연되지 않는다.
 도메인 예외는 아래 ``_ERROR_RESPONSES``의 예외 처리기에서 안전한 오류 코드로 바뀐다. 요청 로그·오류 처리·SSE 전송은 일반 사용자
 API와 함께 쓰는 ``edge``에 있다(D-26). ``StreamPacing``·``_paced``는 기존 import 경로를 위해 다시 내보낸다.
@@ -28,15 +28,21 @@ from ax_g_ai.adapters.main_bridge import RawEmrPayloadMapper
 from ax_g_ai.edge import ErrorBody, StreamPacing, _call, _paced, _stream, install_edge
 from ax_g_ai.errors import (
     ClinicalChatProviderUnavailableError,
+    InvalidAudioError,
     PatientContextNotReadyError,
     PatientContextUnavailableError,
     PatientMismatchError,
     RecommendationUnavailableError,
+    SpeechNotRecognizedError,
+    SttFailedError,
+    SttUnavailableError,
 )
 from ax_g_ai.services.clinical_chat import ClinicalChatService, evidence_payload
 from ax_g_ai.services.clinical_grounding import chat_grounding, recommendation_grounding, require_recommender, with_rule_input
 from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, CorpusSource, StaticCorpus
 from ax_g_ai.services.patient_context_store import ContextStore, PatientContextStore, PreparedRawEmrContext
+from ax_g_ai.services.ports import AudioFormat
+from ax_g_ai.services.speech import SpeechTranscriber, decode_audio
 
 # Uvicorn의 error 로거를 써서 애플리케이션 경고도 Uvicorn 로그와 같은 컨테이너 표준 로깅 설정으로 나가게 한다.
 logger = logging.getLogger("uvicorn.error")
@@ -49,6 +55,10 @@ _ERROR_RESPONSES: dict[type[Exception], tuple[int, str, str]] = {
     PatientContextUnavailableError: (502, "EMR_UNAVAILABLE", "환자 EMR 정보를 준비할 수 없습니다."),
     ClinicalChatProviderUnavailableError: (502, "AI_PROVIDER_UNAVAILABLE", "AI 답변을 준비할 수 없습니다."),
     RecommendationUnavailableError: (503, "RECOMMENDATION_UNAVAILABLE", "추천 진단·검사 규칙을 사용할 수 없습니다."),
+    SttUnavailableError: (503, "STT_UNAVAILABLE", "음성 입력을 사용할 수 없습니다."),
+    SttFailedError: (502, "STT_FAILED", "음성을 글자로 바꾸지 못했습니다."),
+    InvalidAudioError: (400, "INVALID_AUDIO", "음성 파일이 올바르지 않습니다."),
+    SpeechNotRecognizedError: (422, "SPEECH_NOT_RECOGNIZED", "인식된 말소리가 없습니다."),
 }
 NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -99,6 +109,29 @@ class ClinicalRecommendationRequestBody(PatientIdBody):
     )
 
 
+class TranscriptionRequestBody(BaseModel):
+    """의료진 음성 질의 전사 요청 본문(D-37).
+
+    역할: base64 음성과 형식(OpenAI 전사 API가 받는 형식), 언어 코드를 받는다. 환자 ID는 받지 않는다(환자 문맥을 읽지 않는다).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    audio_base64: NonBlankText
+    audio_format: AudioFormat
+    language: Annotated[str, StringConstraints(pattern=r"^[a-z]{2}$")] = "ko"
+
+
+class TranscriptionBody(BaseModel):
+    """전사 응답 본문. ``text``는 환각 문구 정리와 비식별화를 마친 전사문이며 의사가 확인·수정한 뒤 질문으로 보낸다."""
+
+    text: str
+    language: str | None
+    provider: str = Field(description="openai · openai_compatible(로컬 Whisper)")
+    model: str
+    removed_segments: int = Field(description="지운 환각 문장·반복 루프 수")
+    redaction_count: int = Field(description="자리표시자([이름] 등)로 바꾼 식별정보 수")
+
+
 class StoreReadiness(BaseModel):
     """``/ready``의 환자 문맥 저장소 상태.
 
@@ -136,6 +169,7 @@ class ReadinessBody(BaseModel):
     ai_provider: Literal["configured", "not_configured"]
     patient_context_store: StoreReadiness
     corpus: CorpusReadiness
+    stt: Literal["disabled", "configured"] = Field(description="음성 입력(선택 기능). 준비 판정에는 쓰지 않는다")
 
 
 @dataclass(frozen=True)
@@ -149,6 +183,7 @@ class AppComponents:
     mapper: RawEmrPayloadMapper
     store: ContextStore
     corpus: CorpusSource
+    speech: SpeechTranscriber | None = None
 
 
 def app_components(request: Request) -> AppComponents:
@@ -181,6 +216,7 @@ def create_app(
     corpus: CorpusSource | None = None,
     on_shutdown: Sequence[Callable[[], object]] = (),
     stream_pacing: StreamPacing | None = None,
+    speech: SpeechTranscriber | None = None,
 ) -> FastAPI:
     """새 내부 계약만 노출하는 ASGI 앱을 조립한다.
 
@@ -196,6 +232,7 @@ def create_app(
         corpus: 말뭉치 원천. ``None``이면 빈 ``StaticCorpus``.
         on_shutdown: 종료 시 호출할 동기·비동기 정리 함수들.
         stream_pacing: 스트림 출력 속도 조절(D-24). ``None``(기본)이면 검증된 문장을 나누지 않고 그대로 보낸다.
+        speech: 음성 질의 전사(D-37). ``None``(기본, 음성 입력 꺼짐)이면 전사 API가 ``STT_UNAVAILABLE``로 거부한다.
     출력: FastAPI 앱.
     """
 
@@ -213,7 +250,7 @@ def create_app(
     app = FastAPI(title="AX-G AI Clinical Chat API", version="1", lifespan=lifespan, separate_input_output_schemas=False)
     components = app.state.components = AppComponents(
         service, mapper or RawEmrPayloadMapper(), store or PatientContextStore(),
-        corpus or StaticCorpus(),
+        corpus or StaticCorpus(), speech,
     )
     app.state.stream_pacing = stream_pacing
 
@@ -279,6 +316,23 @@ def create_app(
         return {"findings": list(rules.finding_vocabulary), "rules": len(rules), "unreviewed_rules": rules.unreviewed_count,
                 "dose_drugs": list(rules.dose_drugs)}
 
+    @app.post("/internal/v1/transcriptions", response_model=TranscriptionBody, tags=["internal"],
+              responses={status: {"model": ErrorBody} for status in (400, 422, 502, 503)})
+    async def transcribe_speech(body: TranscriptionRequestBody, components: Components) -> TranscriptionBody:
+        """의료진 음성 질의를 비식별화한 전사문으로 돌려준다(D-37). 답변을 만들지 않으며 환자 문맥을 읽거나 저장하지 않는다.
+
+        음성 입력이 꺼져 있으면 503, 음성 형식 오류 400, 말소리 없음 422, 엔진 실패 502.
+        """
+        speech = components.speech
+        if speech is None:
+            raise SttUnavailableError("speech to text is not configured")
+        audio = decode_audio(body.audio_base64, body.audio_format, speech.max_audio_bytes)
+        result = await speech.transcribe(audio, body.audio_format, body.language)
+        return TranscriptionBody(
+            text=result.text, language=result.language, provider=result.provider, model=result.model,
+            removed_segments=result.removed_segments, redaction_count=result.redaction_count,
+        )
+
     @app.post("/internal/v1/clinical-recommendations/stream", response_model=None, responses=_responses, tags=["internal"])
     async def clinical_recommendations_stream(
         body: ClinicalRecommendationRequestBody, request: Request, components: Components, service: Service, snapshot: Snapshot,
@@ -311,7 +365,7 @@ async def _readiness(components: AppComponents) -> ReadinessBody:
     """``/ready`` 응답을 만든다.
 
     역할: 문맥 저장소 ping과 말뭉치 DB 확인(스레드풀)을 한 뒤, 현재 스냅샷에서 원천(postgres/files/none)과 근거·규칙 수를 구한다.
-    준비 판정은 AI 설정 여부와 저장소 응답만으로 한다.
+    준비 판정은 AI 설정 여부와 저장소 응답만으로 한다(음성 입력 상태는 보고만 한다).
     입력:
         components: 앱 구성 요소.
     출력: ``ReadinessBody``.
@@ -338,6 +392,7 @@ async def _readiness(components: AppComponents) -> ReadinessBody:
             rules=len(snapshot.recommender) if snapshot.recommender is not None else 0,
             dur_dataset_id=snapshot.dur_dataset_id,
         ),
+        stt="configured" if components.speech is not None else "disabled",
     )
 
 

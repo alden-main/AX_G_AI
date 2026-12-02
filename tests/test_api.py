@@ -249,12 +249,13 @@ class ClinicalChatApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
 
     def test_only_streaming_endpoints_are_exposed(self) -> None:
-        # Bridge uses only the SSE endpoints; the JSON response endpoints were removed.
+        # Bridge uses only the SSE endpoints for answers; the JSON answer endpoints were removed.
+        # JSON stays only for the findings list and the speech transcription (R-F42: returns a transcript, never an answer).
         for path in ("patient-context", "emr-summary", "clinical-chat", "clinical-recommendations"):
             self.assertEqual(self.client.post(f"/internal/v1/{path}", json={}).status_code, 404, path)
         paths = set(self.client.get("/openapi.json").json()["paths"])
         self.assertEqual({path for path in paths if path.startswith("/internal/v1/") and not path.endswith("/stream")},
-                         {"/internal/v1/clinical-recommendations/findings"})
+                         {"/internal/v1/clinical-recommendations/findings", "/internal/v1/transcriptions"})
 
 
     def test_failed_refresh_discards_the_previous_context(self) -> None:

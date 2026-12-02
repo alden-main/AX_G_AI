@@ -1,6 +1,6 @@
 # Bridge ↔ AX-G AI API 명세
 
-내부 서버 간 API. 요청은 UTF-8 JSON이고, 답변을 만드는 엔드포인트는 모두 SSE(`text/event-stream`)로 응답한다(JSON 응답 엔드포인트는 없다). 오류는 JSON이다. Bridge에서 인증·인가 및 EMR 조회를 수행한다. AI 서비스는 Bridge와 공유하는 내부 네트워크에 배치한다. 현재 AI API 자체에는 인증·인가 미들웨어가 없으므로 네트워크 접근 제어는 배포 측에서 담당한다. 생성 응답은 한국어를 목표로 하며 모델 출력에 따라 달라질 수 있다.
+내부 서버 간 API. 요청은 UTF-8 JSON이고, 답변을 만드는 엔드포인트는 모두 SSE(`text/event-stream`)로 응답한다(답변을 JSON으로 주는 엔드포인트는 없다. 소견 목록과 음성 전사만 JSON이다). 오류는 JSON이다. Bridge에서 인증·인가 및 EMR 조회를 수행한다. AI 서비스는 Bridge와 공유하는 내부 네트워크에 배치한다. 현재 AI API 자체에는 인증·인가 미들웨어가 없으므로 네트워크 접근 제어는 배포 측에서 담당한다. 생성 응답은 한국어를 목표로 하며 모델 출력에 따라 달라질 수 있다.
 
 선택적 요청 헤더 `X-Request-ID`는 모든 응답 헤더에 반환된다. 생략하면 서버가 생성한다.
 
@@ -13,6 +13,7 @@
 | POST | `/internal/v1/emr-summary/stream` | EMR을 한 번 요약(문맥 저장 없음) |
 | POST | `/internal/v1/clinical-recommendations/stream` | 준비된 EMR로 의심 진단·추천 검사·협진 의견(말뭉치 규칙 + 근거) |
 | GET | `/internal/v1/clinical-recommendations/findings` | `findings` 입력에 쓸 수 있는 소견·사건 키 목록 |
+| POST | `/internal/v1/transcriptions` | 의사 음성 질의를 비식별화한 전사문으로 변환(선택 기능, JSON) |
 
 `/stream`이 없는 같은 이름의 JSON 엔드포인트(`/internal/v1/patient-context` 등)는 제거했다(404).
 
@@ -323,6 +324,33 @@ AI 서버에 근거 검색이 구성되어 있고 질문에 맞는 근거가 있
 
 채팅에서도 질문에 `추천`, `감별`, `의심`, `어떤 검사`, `필요한 검사`, `추가 검사`, `협진`, `의뢰` 등이 있으면 같은 규칙 평가 결과(EMR과 질문에서 인식한 사실)를 답변에 반영하고, 관련 근거를 `evidence` 앞쪽에 최대 4개 넣는다.
 
+## 음성 질의 전사 (선택 기능)
+
+`POST /internal/v1/transcriptions`는 의사가 말로 한 질문을 글자로 바꿔 돌려준다. 답변은 만들지 않는다. Bridge 화면이 전사문을 보여 주고, 의사가 확인·수정한 뒤 기존 `/internal/v1/clinical-chat/stream`(또는 추천 API의 `question`)으로 보낸다. 환자 문맥을 읽거나 저장하지 않으며 `patient_id`를 받지 않는다. 서버 설정 `AX_G_STT_PROVIDER`가 `none`(기본)이면 꺼져 있고 `503 STT_UNAVAILABLE`을 반환한다. 엔진은 OpenAI 전사 API 또는 별도 GPU 서버의 Whisper이며, 어느 쪽이든 요청·응답 형식은 같다.
+
+요청(JSON, 정의되지 않은 필드는 400):
+
+| 필드 | 필수 | 설명 |
+|---|---|---|
+| `audio_base64` | 예 | 녹음 파일의 base64(`data:audio/...;base64,` 접두사 허용). 기본 최대 10MB(복호화 기준, 서버 설정 `AX_G_STT_MAX_AUDIO_BYTES`, 상한 25MB) |
+| `audio_format` | 예 | `webm`·`ogg`·`wav`·`mp3`·`m4a`·`mp4`·`flac`. 파일 앞부분 서명과 맞아야 한다 |
+| `language` | 아니요 | 소문자 2자 언어 코드. 기본 `ko` |
+
+```json
+{"audio_base64": "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQRChYEC...", "audio_format": "webm"}
+```
+
+응답(200, JSON):
+
+```json
+{"text": "[이름]님 eGFR 45인데 메트포르민 계속 써도 될까?", "language": "ko", "provider": "openai", "model": "gpt-4o-transcribe", "removed_segments": 0, "redaction_count": 1}
+```
+
+- `text`: 서버가 정리·비식별화한 전사문. 무음에서 Whisper가 지어내는 방송 자막 문구("시청해 주셔서 감사합니다" 등)와 같은 문장·단어의 반복을 지우고(`removed_segments`), 주민등록번호·전화번호·이메일·등록번호·생년월일·이름(`성함은 …`, `…님`, `… 씨`)을 `[주민등록번호]`·`[전화번호]`·`[이메일]`·`[등록번호]`·`[생년월일]`·`[이름]`으로 바꾼다(`redaction_count`). 약품명·숫자·단위는 고치지 않는다. 비식별화 전 전사문은 돌려주지 않는다.
+- 비식별화는 규칙 기반이라 문맥 없이 말한 이름("철수가 열이 나요")은 가리지 못한다. 약품명·용량을 잘못 들을 수도 있으므로 화면에서 의사가 확인한 뒤 질문으로 보낸다.
+- `provider`: `openai` · `openai_compatible`(로컬 Whisper).
+- 브라우저 녹음 기본 형식은 `webm`(opus)이다. GPU 서버의 Whisper가 `webm`을 읽지 못하면 `502 STT_FAILED`가 나므로, 그 구성에서는 `wav` 또는 `ogg`로 녹음한다.
+
 ## 오류
 
 오류 응답은 JSON 형식이다.
@@ -339,6 +367,10 @@ AI 서버에 근거 검색이 구성되어 있고 질문에 맞는 근거가 있
 | 502 | `EMR_UNAVAILABLE` | 전달된 EMR 검증 실패 또는 사용 중인 Redis 문맥 저장소 작업 실패 |
 | 502 | `AI_PROVIDER_UNAVAILABLE` | AI 설정 부재, AI 호출 또는 응답 검증 실패 |
 | 503 | `RECOMMENDATION_UNAVAILABLE` | 추천 규칙이 꺼져 있거나 사용할 수 있는 규칙이 없음(미검수 미허용 등) |
+| 400 | `INVALID_AUDIO` | 음성 base64 오류, 크기 초과, `audio_format`과 파일 서명 불일치(음성 전사) |
+| 422 | `SPEECH_NOT_RECOGNIZED` | 정리 후 남은 말이 없음(무음·자막 문구뿐, 음성 전사) |
+| 502 | `STT_FAILED` | 음성 인식 엔진 호출 실패·시간 초과(음성 전사, 재시도하지 않음) |
+| 503 | `STT_UNAVAILABLE` | 음성 입력이 꺼져 있음(`AX_G_STT_PROVIDER=none`) 또는 OpenAI 키 없음 |
 | 500 | `INTERNAL_ERROR` | 예상하지 못한 서버 오류 |
 
 `GET /health` 성공 응답은 `{"status":"ok"}`다. 프로세스의 응답 여부만 확인하며 AI Provider, Redis, 말뭉치 DB의 준비 상태를 보장하지 않는다. 자동 생성 API 스키마(요청 본문)는 `/docs`와 `/openapi.json`에서 확인할 수 있다. SSE `meta.assessment`의 구조는 `docs/assessment_schema.md`에 있다.
@@ -350,7 +382,8 @@ AI 서버에 근거 검색이 구성되어 있고 질문에 맞는 근거가 있
   "status": "ready",
   "ai_provider": "configured",
   "patient_context_store": {"backend": "redis", "reachable": true},
-  "corpus": {"backend": "postgres", "database_reachable": true, "release_id": 3, "evidence_chunks": 812, "rules": 140, "dur_dataset_id": 2}
+  "corpus": {"backend": "postgres", "database_reachable": true, "release_id": 3, "evidence_chunks": 812, "rules": 140, "dur_dataset_id": 2},
+  "stt": "disabled"
 }
 ```
 
@@ -358,3 +391,4 @@ AI 서버에 근거 검색이 구성되어 있고 질문에 맞는 근거가 있
 - `corpus.backend`: `postgres`(DB 활성 릴리스) · `files`(파일 말뭉치 — DB 미설정이거나 기동 시 연결 실패로 대체) · `none`(근거·규칙 없음).
 - `corpus.database_reachable`: 말뭉치 DB가 지금 응답하는지(`null`: DB 미사용). `false`여도 메모리 스냅샷으로 계속 답하므로 503으로 보지 않는다. 의미 검색과 릴리스·DUR 갱신만 DB가 돌아올 때까지 멈춘다.
 - AI Provider의 실제 연결은 확인하지 않는다(외부 호출이 필요하다). 설정 여부만 본다.
+- `stt`: 음성 입력 `disabled`(꺼짐 또는 키 없음) · `configured`. 선택 기능이라 `status`에 영향을 주지 않으며, STT 엔진 연결도 확인하지 않는다.

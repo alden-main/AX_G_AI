@@ -8,6 +8,7 @@
   서비스는 이 모듈에만 의존하므로 Provider SDK를 바꿔도 서비스 코드는 바뀌지 않는다.
 - ``ReferenceLookup``: ``adapters.sqlite_reference_lookup``의 SQLite 참조 DB(약품·상병명)가 구현한다.
 - ``OcrClient``: ``adapters.ncp_ocr``의 NCP CLOVA OCR 클라이언트가 구현한다(일반 사용자 처방전 분석, D-30).
+- ``SpeechToTextClient``: ``adapters.openai_stt``가 구현한다(OpenAI 전사 API 또는 같은 형식의 로컬 Whisper 서버, 의료진 음성 질의, D-36).
 """
 
 from __future__ import annotations
@@ -121,5 +122,34 @@ class OcrClient(Protocol):
     """
 
     async def extract_text(self, image: bytes, image_format: ImageFormat) -> str: ...
+
+    async def aclose(self) -> None: ...
+
+
+AudioFormat = Literal["webm", "ogg", "wav", "mp3", "m4a", "mp4", "flac"]
+
+
+@dataclass(frozen=True)
+class SpeechText:
+    """STT 엔진이 돌려준 전사 결과(정리·비식별화 전). 이 프로세스 밖으로 내보내지 않는다."""
+
+    text: str
+    language: str | None
+
+
+class SpeechToTextClient(Protocol):
+    """음성 → 텍스트 변환 경계(D-36).
+
+    역할: 구현은 음성을 저장하거나 로그에 남기지 않는다. 호출·응답 실패는 ``errors.SttFailedError``(분류 문자열만)로 알리고,
+    말이 없으면 빈 문자열을 돌려준다. ``provider``·``model``은 응답과 로그에 남기는 엔진 이름이다.
+    """
+
+    @property
+    def provider(self) -> str: ...
+
+    @property
+    def model(self) -> str: ...
+
+    async def transcribe(self, audio: bytes, audio_format: AudioFormat, *, language: str | None, prompt: str | None) -> SpeechText: ...
 
     async def aclose(self) -> None: ...

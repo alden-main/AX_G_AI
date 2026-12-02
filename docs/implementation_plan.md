@@ -11,13 +11,13 @@
 
 | 상태 | Step |
 |---|---|
-| **완료** | P-01~P-46 전부, P-R01(mypy 정리), P-R10(배포 후 검증, 게이트 합격) |
-| **완료 · 운영 확인 남음** | P-41(OpenAI OCR 실제 호출·인식률), P-42·P-43·P-44(공개 약 원본 미적재·코드 일치율), P-30(사고 길이 상한 효과) — 남은 일은 P-R14·P-R15 |
+| **완료** | P-01~P-51, P-53(음성 입력은 2026-12-03), P-R01(mypy 정리), P-R07(검사값 추이 변수), P-R09(문서 불일치 정리), P-R10(배포 후 검증, 게이트 합격) |
+| **완료 · 운영 확인 남음** | P-48·P-51(실제 OpenAI·GPU 서버 STT 호출·인식 품질 — P-R16), P-41(OpenAI OCR 실제 호출·인식률), P-42·P-43·P-44(공개 약 원본 미적재·코드 일치율), P-30(사고 길이 상한 효과) — 남은 일은 P-R14·P-R15·P-R16 |
 | **진행 중** | P-R14(추천 지연 실험 — 1·2단계 완료, 3단계 부분), P-R13(속도 개선 후보 — 사고 길이 상한은 P-30으로 구현) |
-| **미착수(외부 입력 대기)** | P-R02 약사 검토, P-R03 공고 원문, P-R04 원본 파일, P-R05 의료진 검수, P-R06 병원 코드표, P-R08 평가 기준, P-R11 Bridge 공유, P-R12 OpenAI 키·비용, P-R15 승인·원본 |
-| **미착수(바로 가능)** | P-R07 검사값 추이 변수, P-R09 문서 불일치 정리 |
+| **미착수(외부 입력 대기)** | P-R02 약사 검토, P-R03 공고 원문, P-R04 원본 파일, P-R05 의료진 검수, P-R06 병원 코드표, P-R08 평가 기준, P-R11 Bridge 공유, P-R12 OpenAI 키·비용, P-R15 승인·원본, P-R16 STT 평가셋 |
+| **보류** | P-52 음성 전처리(3.4절, 재개 조건은 D-40) |
 
-검증 현황(2026-12-02 재실행): `pytest` 393 통과·23 건너뜀(Redis·DB 없음), `ruff check src tests benchmarks` 오류 0, `mypy` 오류 0(75개 파일).
+검증 현황(2026-12-03, 음성 입력 후): `pytest` 434 통과·23 건너뜀(Redis·DB 없음), `ruff check src tests benchmarks` 오류 0, `mypy` 오류 0(78개 파일), `docker compose -f compose.yaml config` 통과.
 
 ## 1. 파일별 구현 범위
 
@@ -36,6 +36,7 @@
 | 일반 사용자 | `services/consumer_health.py`, `prescription.py`, `drug_info.py`, `prompts/consumer.py`, `adapters/openai_ocr.py`, `adapters/ncp_ocr.py` | 건강 질의응답, 처방전 분석·요약, 공개 약 정보, OCR |
 | 공개 약 데이터 | `drug_info_store/`(fetch·snapshot·loader·reader·migrations), `data/drug_info/` | e약은요 받기, 스냅샷 빌드, 적재, 읽기 |
 | 벤치마크·게이트 | `benchmarks/`(runner·streaming·gate·gates.json·run-benchmark.sh) | 합성 EMR SSE 실행, 자동 대조, 출시 게이트 |
+| 음성 입력 | `services/ports.py`, `services/speech.py`, `adapters/openai_stt.py`, `prompts/speech.py`, `config.py`, `runtime.py`, `api.py`, `errors.py`, `compose.yaml`, `.env.example` | STT 경계·전사 API·전사문 정리·비식별화·문맥 힌트·배포 설정(P-47~P-51, P-53, P-52 보류) |
 | 배포 | `Dockerfile`, `compose.yaml`, `compose.redis.yaml`, `compose.vllm.yaml`, `compose.sglang.yaml`, `compose.observability.yaml`, `compose.consumer*.yaml`, `scripts/` | 이미지·구성·배포·커밋별 압축 파일 |
 | 테스트 | `tests/`(공통 SSE 도우미 `tests/sse.py`) | 단위·API·구조·DB(선택)·벤치마크·수동 |
 
@@ -434,6 +435,8 @@
 | Step | 결과 |
 |---|---|
 | P-R01. mypy 기존 오류 정리 | 완료 — 2026-11-26 오류 0, 2026-12-02 재확인(75개 파일) |
+| P-R07. 검사값 추이 변수 계산 | 완료 — 2026-12-02. 연결 R-F17 / D-10. `services/emr_mapping.py`(`_trends`, 시계열 수집), `tests/services/test_emr_mapping.py`(추이 8개·기간 경계·날짜 없음·시간대·eGFR 대체·실제 말뭉치 AKI 규칙 334-C01-K1). 변수 8개를 계산하고, 기준 정의가 원문에 없는 `SCr_rise_pct`·`weight_loss_pct`·`HBsAg_positive_months`는 계산하지 않는다(요구사항 6절 확인 필요). 검증: `uv run pytest tests/services/test_emr_mapping.py`(28개 통과), 5절 전체 |
+| P-R09. 기존 문서 불일치 정리 | 완료 — 2026-12-02. 연결 R-N09, R-F18 / D-08, D-09. `docs/clinical_corpus_postgres.md`: 미검수 경고 문장, `clinical_recommendation/` 패키지 링크, 규칙 재적재(라이브 교체), 추이 변수 설명을 고쳤고, 같은 원인으로 틀린 DUR 롤백 "재시작"·"API 시작 시" 문장도 함께 고쳤다 |
 | P-R10. 배포 후 검증(P-19~P-22) | 완료 — 2026-11-26 L1-30B 게이트 합격(`benchmarks/output/session-20261126-141153-l30b-verified`). 성공률 100%, 잔여 위반 0, 준비 요약 첫 글자 8.0초 → 0.17초. 발견한 빈 줄 결함은 P-24, 요약 언급률 하락은 P-23으로 해결 |
 
 ### 3.2 진행 중
@@ -524,21 +527,72 @@
 - 완료 조건: 측정 결과 기록, 채택한 항목은 요구사항부터 갱신
 - 위험/승인/가역성: 외부 OCR 실호출은 실명·주민번호가 든 이미지 전송(One-way) — 표본은 합성·동의 이미지로. 포트 공개·계정 분리는 Two-way
 
-### 3.4 미착수 — 바로 진행 가능
+#### P-R16. STT 평가셋과 엔진·힌트 비교
+- 연결: R-F41, R-F44 / D-36, D-39
+- 작업: 합성 또는 동의받은 의사 질의 음성 + 참조 전사문 평가셋 구성(무음·잡음 클립 포함). OpenAI와 로컬 Whisper, 문맥 힌트 유무를 같은 평가셋으로 비교(문자 오류율, 약품명·검사 약어 재현율, 숫자·단위 일치율, 무음 클립 환각 수, 지연 시간). 평가 실행기 방식은 n-note `run_model_eval.py`를 참고한다
+- 선행 의존성: P-48, P-49, 평가셋 음성 확보, 합격 기준 결정(확인 필요), OpenAI 전송 승인(실제 음성이면)
+- 완료 조건: 결과 기록, 기본 엔진·힌트 결정. 합격 기준 미달이면 해당 엔진·힌트를 기본값으로 채택하지 않는다
+- 위험/승인/가역성: 평가셋에 실제 환자 음성을 쓰지 않는다
 
-#### P-R07. 검사값 추이 변수 계산
-- 연결: R-F17 / D-10
-- 작업 및 변경 파일: `services/emr_mapping.py`
-- 선행 의존성: 없음
-- 완료 조건: `SCr_rise_mg_dl_48h`, `eGFR_change_pct` 등이 시계열 검사값에서 계산되어 `missing`이 아닌 값으로 평가됨(현재 코드에 계산 없음)
-- 검증: `tests/services/test_emr_mapping.py` 사례 추가
+### 3.4 의료진 음성 입력 — 완료 (P-47~P-51, P-53) · P-52 보류
 
-#### P-R09. 기존 문서 불일치 정리
-- 연결: R-N09, R-F18 / D-08, D-09
-- 작업 및 변경 파일: `docs/clinical_corpus_postgres.md`
+순서: 계약(P-47) → 엔진 경계(P-48) → 결정적 정리·비식별화·힌트(P-49) → API(P-50) → 배포 설정(P-51) → 구조·문서(P-53). P-52(전처리)는 보류.
+새 패키지 없이 진행한다(`openai` SDK는 이미 의존성). 테스트는 가짜 STT 서버(`httpx.MockTransport`)로 하고 실제 엔진을 부르지 않는다. 개발 PC에는 GPU가 없으므로 로컬 Whisper는 같은 가짜 서버로 `openai_compatible` 경로만 검증한다.
+
+#### P-47. 설정·포트·오류 계약 — 완료
+- 연결: R-F41, R-F42, R-N19 / D-36, D-37, D-02
+- 작업 및 변경 파일: `config.py`(`stt_*` 필드와 검사 — `openai_compatible` 필수값, `stt_require_local`, 크기 범위, 힌트 길이), `services/ports.py`(`SpeechToTextClient`, `AudioFormat`, `SpeechText`), `errors.py`(`SttUnavailableError`, `SttFailedError`, `InvalidAudioError`, `SpeechNotRecognizedError`), `edge.py` 오류 대응(503·502·400·422 코드), `tests/test_config.py`
 - 선행 의존성: 없음
-- 완료 조건: 101행 "항상 `의료진 미검수` 표시"(현재는 경고 없이 출처만), 101행 링크 `clinical_recommendation.py`(현재 패키지), 135행 "규칙 재적재: 시작 시 한 번만"(현재 라이브 교체)을 고친다
-- 검증: 문서 검토
+- 완료 조건: 코드 기본 `none`, 잘못된 조합은 `ConfigurationError`(fail-closed 앱), 오류 코드 4종이 R-F42와 같음
+- 검증: `uv run pytest tests/test_config.py tests/test_api.py`
+- 위험/승인/가역성: 기본 꺼짐이라 기존 동작 불변. Two-way
+- 완료: 2026-12-03. `edge.py`는 바꿀 필요가 없었다(오류 대응은 `api.py`의 `_ERROR_RESPONSES`)
+
+#### P-48. OpenAI·로컬 Whisper 어댑터와 조립 — 완료
+- 연결: R-F41, R-F44, R-N19 / D-36
+- 작업 및 변경 파일: `adapters/openai_stt.py`(`OpenAISpeechToTextClient`), `runtime.py`(`_stt_client`, 키 없음 경고, 종료 시 닫기), `api.py`(`ReadinessBody.stt`), `tests/adapters/test_openai_stt.py`, `tests/test_transcription_api.py`(runtime 조립)
+- 선행 의존성: P-47
+- 완료 조건: `base_url` 유무로 두 엔진 처리, 요청에 `model`·`language`·`prompt`·파일 이름 확장자 포함, `max_retries=0`·제한 시간, 실패 분류 4종, 로그 `stt_usage`에 본문 없음, `/ready`의 `stt` 값
+- 검증: `uv run pytest tests/adapters/test_openai_stt.py tests/test_transcription_api.py tests/test_readiness.py` — `httpx.MockTransport` 가짜 응답으로 `openai`·`openai_compatible` 두 경우가 같은 `SpeechText`를 내는지, runtime 조립(꺼짐·키 없음·OpenAI·로컬)을 확인. 실제 uvicorn + 로컬 가짜 Whisper HTTP 서버로 끝까지 한 번 확인
+- 완료: 2026-12-03. 로컬 Whisper에는 OpenAI 키를 보내지 않는다(`EMPTY`). 실제 OpenAI·GPU 서버 호출은 미실행(P-R16)
+
+#### P-49. 전사문 정리·비식별화와 문맥 힌트 — 완료
+- 연결: R-F43, R-F44, R-F46 / D-38, D-39, D-42
+- 작업 및 변경 파일: `services/speech.py`(`clean_transcript`, `redact_transcript`), `prompts/speech.py`(`DEFAULT_STT_PROMPT`, `STT_PROMPT_VERSION`), `tests/services/test_speech.py`
+- 선행 의존성: P-47
+- 완료 조건: R-F43 수용 기준의 두 임상 문장 보존, 환각 문구만 있는 전사문 → 빈 결과, 문장·단어 루프 축약, 약품명·숫자 불변. R-F46 종류별 치환과 오탐 사례(약품명·직함·수치) 보존. 힌트에 환자 정보 없음·길이 200자 이하
+- 검증: `uv run pytest tests/services/test_speech.py`
+- 완료: 2026-12-03. 힌트 143자
+
+#### P-50. 전사 API — 완료
+- 연결: R-F42, R-F43, R-F46, R-N19, R-N20 / D-37, D-42
+- 작업 및 변경 파일: `api.py`(`POST /internal/v1/transcriptions`, `TranscriptionRequestBody`, `TranscriptionBody`, base64·크기·형식 서명 검사), `tests/test_transcription_api.py`
+- 선행 의존성: P-48, P-49
+- 완료 조건: 정상 200 응답 필드(비식별화한 `text`, `redaction_count`), 400(추가 필드·base64·서명·크기 — 상한 초과는 복호화 전에 거부)·422·502·503, 응답·로그에 엔진 원문 오류·키·전사문 없음, 환자 문맥 저장소 호출 없음, consumer 프로필에서는 404
+- 검증: `uv run pytest tests/test_transcription_api.py tests/test_api.py tests/test_consumer_api.py`
+- 완료: 2026-12-03. 기존 `tests/test_api.py`의 공개 경로 목록과 `tests/test_readiness.py`의 `/ready` 전체 비교에 새 경로·`stt` 필드를 더했다(R-F42·R-N20 계약 추가)
+
+#### P-51. 배포 설정 — 완료
+- 연결: R-F41, R-N19 / D-41
+- 작업 및 변경 파일: `compose.yaml`(`AX_G_STT_PROVIDER` 기본 `none`, `AX_G_STT_URL`·`AX_G_STT_MODEL`·`AX_G_STT_REQUIRE_LOCAL` 셸 값 전달), `.env.example`(`AX_G_STT_SECRET`와 켜는 방법 설명), `tests/test_compose_stt.py`
+- 선행 의존성: P-48
+- 완료 조건: 기본 구성에서 STT 꺼짐, 셸 값으로 `openai`·`openai_compatible`(GPU 서버 URL)을 켤 수 있음, 비밀값은 `.env`에만
+- 검증: `uv run pytest tests/test_compose_stt.py`, `docker compose -f compose.yaml config --quiet`(Docker 있을 때)
+- 위험/승인/가역성: `openai`로 켜면 의사 음성이 외부로 나간다(One-way, 사용자 결정 2026-12-03 — 선택 기능으로 구현 우선). 끄기는 `AX_G_STT_PROVIDER=none`(Two-way). GPU 서버의 Whisper 서버 구성은 이 저장소 밖(운영자)
+- 완료: 2026-12-03. `docker compose -f compose.yaml config` 통과
+
+#### P-52. 음성 전처리 — 보류
+- 연결: R-F45 / D-40
+- 상태: 보류(사용자 결정 2026-12-03). 이 API에 전처리를 넣지 않는다. 재개 조건과 설계는 D-40
+- 재개 조건: GPU 서버에서 브라우저 녹음 형식이 전사되지 않음, 또는 STT 평가(P-R16)에서 무음 환각이 문제로 확인됨. 재개 시 새 패키지(`av`·`numpy`) 승인이 필요하다
+
+#### P-53. 구조 테스트·명세·배포 문서 — 완료
+- 연결: R-N20, R-F42 / D-17, D-37
+- 작업 및 변경 파일: `tests/test_architecture.py`(`services/speech`가 `main_bridge`·문맥 저장소·답변 생성 모듈을 import하지 않음), `docs/contracts/bridge-ai-api-spec.md`(전사 API — 요청·응답·오류, 전사문은 확인 후 `question`으로 보낸다는 흐름), `docs/linux_docker_build.md`(STT 켜기 — OpenAI·GPU 서버 Whisper, 끄기), `docs/current_architecture.md`(STT 경계 행)
+- 선행 의존성: P-50, P-51
+- 완료 조건: 명세가 응답 필드와 일치, 5절 전체 검증 통과, 이 문서·요구사항 상태 갱신
+- 검증: 5절 명령
+- 완료: 2026-12-03
 
 ## 4. 후속 제안 (요구사항 미정)
 
@@ -547,14 +601,15 @@
 - 운영 전환 보안: API 인증·인가, 영속 감사 저장소, Redis TLS·계정 분리([current_architecture.md](current_architecture.md) 마지막 절). 승인 필요.
 - 근거 노출 기록(`evidence_exposure`)·검수 피드백(`review_feedback`) 기록 경로와 보관 기간. 테이블만 있다.
 - 운영 서버(x86_64)에서 TEI 임베딩 성능 재측정.
-- 예전 ai_health의 다국어 응답·음성 상담·SOAP·PDF 챗봇(요구사항 Out of scope).
+- 예전 ai_health의 다국어 응답·SOAP·PDF 챗봇(요구사항 Out of scope).
+- 음성 입력 확장(요구사항 Out of scope): 준비된 환자의 처방 약 이름을 STT 문맥 힌트에 더하기(약품명 인식 개선, 약 이름이 외부 엔진으로 감), 전사문 약품명 후보 표시(약가마스터·용어 매처로 후보만 제시, 자동 교정 없음), `consumer` 음성 입력, 실시간 청크 전사, 질문 비식별화(요구사항 6절 결정에 따라).
 
 ## 5. 전체 검증
 
 ```bash
 uv run ruff check src tests benchmarks          # 오류 0 — 2026-12-02 (저장소 전체로 돌리면 text_data/tools의 기존 오류 5개, 이번 범위 밖)
-uv run pytest                                   # 393 통과, 23 건너뜀(Redis·DB 없음) — 2026-12-02
-uv run mypy                                     # 오류 0(75개 파일) — 2026-12-02
+uv run pytest                                   # 434 통과, 23 건너뜀(Redis·DB 없음) — 2026-12-03(음성 입력 후)
+uv run mypy                                     # 오류 0(78개 파일) — 2026-12-03
 AX_G_TEST_DATABASE_URL=postgresql://... uv run pytest tests/corpus_store tests/test_migrations.py tests/drug_info_store
 uv run python -m ax_g_ai.services.clinical_recommendation.schema_doc --check
 uv run python -m benchmarks gate <core 실행> --recommendation-run <recommendation 실행>   # 출시 게이트(서버)
@@ -565,5 +620,6 @@ docker compose -f compose.yaml -f compose.consumer.yaml config --quiet          
 
 - 모든 `R-*`는 `D-*`·`P-*`·검증으로 연결된다([requirements.md](requirements.md) 7절, [software_design.md](software_design.md) 7절).
 - 모든 `P-*`·`P-R*`는 하나 이상의 `R-*`와 `D-*`에 연결된다.
-- 차단 요소: 없음. 코드 구현은 모두 끝났고, 남은 것은 외부 입력(약사·의료진 검토, 원본 파일, 키·승인)과 서버 측정이다.
-- 작업 트리에 커밋하지 않은 변경이 있다: `docs/linux_docker_build.md`(P-46 배포 안내), 이 문서 3종.
+- 차단 요소: 없음. 음성 입력(P-47~P-51, P-53)은 구현·로컬 검증을 마쳤다. 실제 OpenAI·GPU 서버 호출과 인식 품질은 P-R16(평가셋·합격 기준 필요), 전처리 P-52는 보류다.
+- 음성 입력 전 기존 구현은 모두 끝났고, 남은 것은 외부 입력(약사·의료진 검토, 원본 파일, 키·승인)과 서버 측정이다.
+- 작업 트리에 커밋하지 않은 변경이 있다: `docs/linux_docker_build.md`(P-46 배포 안내), 이 문서 3종, P-R07(`services/emr_mapping.py`, `tests/services/test_emr_mapping.py`), P-R09(`docs/clinical_corpus_postgres.md`).

@@ -115,6 +115,14 @@ services:
       AX_G_EMBEDDING_MODEL: ${AX_G_EMBEDDING_MODEL:-kure-v1}
       # 재부팅 때 postgres·redis와 동시에 시작되므로 연결될 때까지 기다린다(그 뒤에도 안 되면 경고 후 대체).
       AX_G_DEPENDENCY_STARTUP_WAIT_SECONDS: ${AX_G_DEPENDENCY_STARTUP_WAIT_SECONDS:-120}
+      # 의료진 음성 질의 전사(POST /internal/v1/transcriptions, 선택 기능). 기본은 꺼짐(none → 503).
+      # openai: OpenAI 전사 API(GPU 없는 서버에서 사용, 의사 음성이 OpenAI로 나갑니다). 키는 .env의 AX_G_STT_SECRET, 없으면 OPENAI_API_KEY.
+      # openai_compatible: 별도 GPU 서버의 로컬 Whisper(OpenAI 전사 API 형식). AX_G_STT_URL(예: http://gpu-host:8000/v1)과
+      #   AX_G_STT_MODEL(서버가 띄운 모델 이름) 필수. OpenAI 키는 보내지 않습니다. AX_G_STT_REQUIRE_LOCAL=true면 openai 설정을 거부합니다.
+      AX_G_STT_PROVIDER: ${AX_G_STT_PROVIDER:-none}
+      AX_G_STT_URL: ${AX_G_STT_URL:-}
+      AX_G_STT_MODEL: ${AX_G_STT_MODEL:-}
+      AX_G_STT_REQUIRE_LOCAL: ${AX_G_STT_REQUIRE_LOCAL:-false}
     depends_on:
       corpus-loader:
         condition: service_completed_successfully

@@ -175,6 +175,47 @@ class ProfileSettingsTest(unittest.TestCase):
             self.assertEqual(RuntimeSettings.from_environment().ocr_model, "gpt-5-mini")
 
 
+class SpeechSettingsTest(unittest.TestCase):
+    """R-F41·R-F44·R-N19: 음성 입력 설정의 기본값(꺼짐)과 엔진별 필수값."""
+
+    def load(self, **environment: str) -> RuntimeSettings:
+        with patch.dict(os.environ, environment, clear=True):
+            return RuntimeSettings.from_environment()
+
+    def test_speech_input_is_off_by_default(self) -> None:
+        result = self.load()
+        self.assertEqual((result.stt_provider, result.stt_url, result.stt_model, result.stt_prompt), ("none", None, None, None))
+        self.assertEqual((result.stt_timeout_seconds, result.stt_max_audio_bytes, result.stt_require_local), (30, 10 * 1024 * 1024, False))
+        # compose의 ``${VAR:-}``가 넘기는 빈 값은 설정하지 않은 것으로 본다.
+        self.assertEqual(self.load(AX_G_STT_PROVIDER="none", AX_G_STT_URL="", AX_G_STT_MODEL="").stt_url, None)
+
+    def test_openai_needs_no_url_and_local_whisper_needs_url_and_model(self) -> None:
+        self.assertEqual(self.load(AX_G_STT_PROVIDER="openai").stt_provider, "openai")
+        for missing in ({"AX_G_STT_URL": "http://gpu-host:8000/v1"}, {"AX_G_STT_MODEL": "whisper-large-v3-turbo"}):
+            with self.subTest(missing=missing), self.assertRaises(ConfigurationError) as raised:
+                self.load(AX_G_STT_PROVIDER="openai_compatible", **missing)
+            self.assertIn("AX_G_STT_URL and AX_G_STT_MODEL", str(raised.exception))
+        result = self.load(AX_G_STT_PROVIDER="openai_compatible", AX_G_STT_URL="http://gpu-host:8000/v1", AX_G_STT_MODEL="whisper")
+        self.assertEqual((result.stt_url, result.stt_model), ("http://gpu-host:8000/v1", "whisper"))
+        with self.assertRaises(ConfigurationError):
+            self.load(AX_G_STT_PROVIDER="whisper")
+
+    def test_require_local_refuses_openai_and_errors_hide_the_secret(self) -> None:
+        with self.assertRaises(ConfigurationError) as raised:
+            self.load(AX_G_STT_PROVIDER="openai", AX_G_STT_REQUIRE_LOCAL="true", AX_G_STT_SECRET="stt-secret-value")
+        self.assertIn("AX_G_STT_REQUIRE_LOCAL", str(raised.exception))
+        self.assertNotIn("stt-secret-value", str(raised.exception))
+        self.assertTrue(self.load(AX_G_STT_PROVIDER="none", AX_G_STT_REQUIRE_LOCAL="true").stt_require_local)
+
+    def test_limits_for_audio_size_and_prompt_length(self) -> None:
+        self.assertEqual(self.load(AX_G_STT_MAX_AUDIO_BYTES=str(25 * 1024 * 1024)).stt_max_audio_bytes, 25 * 1024 * 1024)
+        for environment in ({"AX_G_STT_MAX_AUDIO_BYTES": str(25 * 1024 * 1024 + 1)}, {"AX_G_STT_PROMPT": "가" * 201},
+                            {"AX_G_STT_URL": "ftp://gpu-host"}):
+            with self.subTest(environment=list(environment)), self.assertRaises(ConfigurationError):
+                self.load(**environment)
+        self.assertEqual(self.load(AX_G_STT_PROMPT="가" * 200).stt_prompt, "가" * 200)
+
+
 class LoaderSettingsTest(unittest.TestCase):
     def test_defaults_and_shared_variable_names(self) -> None:
         with patch.dict(os.environ, {"AX_G_CORPUS_DATABASE_URL": "postgresql://u:secret@db/x"}, clear=True):

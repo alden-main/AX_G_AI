@@ -6,20 +6,21 @@
 > D-ID는 코드 주석이 참조하므로 바꾸지 않는다. 새 구현은 해당 D-*를 먼저 고친 뒤 코드를 바꾼다.
 
 **상태 표기**: `완료` = 코드·테스트에 반영됨. `완료 · 운영 확인 남음` = 코드는 끝났고 실데이터·실제 외부 호출·서버 측정이 남음(괄호의 `P-R*`).
-35개 설계 결정이 모두 구현되었다(3절 머리 표).
+D-01~D-39, D-41, D-42가 구현되었다. D-40(음성 전처리)은 보류다(3절 머리 표).
 
 ## 1. 적용한 설계 관점
 
 | 관점 | 적용 위치 | 이유 |
 |---|---|---|
-| Ports & Adapters | Provider(`services/ports.py` ↔ `adapters/openai.py`), 문맥 저장소(`ContextStore` ↔ 메모리·Redis), 말뭉치 원천(`CorpusSource` ↔ 파일·PostgreSQL), OCR(`OcrClient` ↔ OpenAI·NCP) | Provider·저장소·OCR 엔진을 바꿔도 서비스 코드가 변하지 않고, 테스트에서 가짜 구현을 쓴다 |
+| Ports & Adapters | Provider(`services/ports.py` ↔ `adapters/openai.py`), 문맥 저장소(`ContextStore` ↔ 메모리·Redis), 말뭉치 원천(`CorpusSource` ↔ 파일·PostgreSQL), OCR(`OcrClient` ↔ OpenAI·NCP), STT(`SpeechToTextClient` ↔ OpenAI·OpenAI 호환 로컬 Whisper) | Provider·저장소·OCR·STT 엔진을 바꿔도 서비스 코드가 변하지 않고, 테스트에서 가짜 구현을 쓴다 |
 | 단일 PHI 경계 | `adapters/main_bridge.py` | 식별정보 제거를 한 곳에서만 하면 새 입력 경로가 이를 우회하는지 검토하기 쉽다 |
 | 불변 스냅샷 + 원자적 교체 | `services/corpus_snapshot.py`, `corpus_store/live.py`, `pg_release.py` | 요청 도중 데이터가 바뀌어도 근거·규칙·DUR 결과가 한 버전으로 일관된다 |
 | 결정적/확률적 분리 | 판정(규칙·용량·DUR·질문 사실·처방전 코드 대조)은 코드, 문장 생성·소견 추출·OCR만 모델 | 안전과 관련된 판정을 모델 출력이 바꿀 수 없게 한다(R-N06) |
 | 코드가 사실을 정하고 모델은 문장만 쓴다 | 프롬프트 데이터 정리(D-19), DUR·기록·인식 결과 블록(D-20, D-23, D-28), 문장 검증(D-21) | 작은 자체 모델은 프롬프트 규칙을 지키지 않는 일이 있었다(날짜 차용·예시 수치 누출·DUR 결론 뒤집기). 코드로 검사할 수 있는 성질은 생성 전후를 코드가 보장한다 |
 | 모델 프로필 | `compact`·`capable`(D-06, D-20) | 공통 코어는 하나로 두고 모델 성능에 따라 갈리는 부분만 설정으로 바꾼다 |
 | 출시 게이트 | `benchmarks/gate.py`(D-22) | 확률적 출력의 품질 하한을 배포 전에 같은 기준으로 판정한다 |
-| Fail-closed 설정, 기능별 대체 | `runtime.py` | 설정 오류는 서비스 거부, 선택 의존성(DB·Redis·OCR·공개 약 데이터) 장애는 기능 축소로 처리 |
+| Fail-closed 설정, 기능별 대체 | `runtime.py` | 설정 오류는 서비스 거부, 선택 의존성(DB·Redis·OCR·STT·공개 약 데이터) 장애는 기능 축소로 처리 |
+| 입력 초안과 확정 분리 | 음성 전사(D-37) | STT는 확률적이라 약품명·숫자를 잘못 들을 수 있다. 전사문은 의사가 확인·수정하는 입력 초안으로만 돌려주고, 질문으로 확정하는 것은 Bridge 화면이다. 전사 API가 답변까지 만들면 오인식이 확인 없이 판정·답변으로 이어진다 |
 | 같은 이미지·프로필별 프로세스 | `AX_G_API_PROFILE`(D-26), `compose.consumer.yaml`(D-31) | 의료진용과 일반 사용자용은 신뢰 경계와 답변 정책이 다르다. 코드·데이터 계층·이미지는 하나로 두고 라우트·의존성·네트워크·비밀값은 프로세스 단위로 나눈다. 프런트엔드 분기는 경계가 아니다 |
 
 ## 2. 구성
@@ -47,11 +48,13 @@ flowchart TB
         CH[consumer_health + prompts/consumer]
         PX[prescription]
         DI[drug_info]
+        SP[speech\n전사문 정리·비식별화]
     end
     subgraph Adp[adapters · 저장소]
         MB[main_bridge\nPHI 경계]
         OA[openai / provider]
         OCR[openai_ocr · ncp_ocr]
+        STT[openai_stt]
         RD[redis_context_store]
         Live[corpus_store.live]
         Ret[corpus_store.retriever\nembedding · rules]
@@ -69,6 +72,7 @@ flowchart TB
     API --> MB --> CS
     API --> Ground --> Ev & Rec & Dur & Facts
     Ground --> Chat --> AS --> OA
+    API -.STT 켜짐.-> SP --> STT
     CAPI --> OCR
     CAPI --> PX --> Dur & DI
     CAPI --> CH --> AS
@@ -98,7 +102,7 @@ runtime ─ profile=clinical → api.create_app                    (/internal/v1
 |---|---|---|
 | 임상 API·조립·PHI·저장소·Provider | D-01~D-05 | 완료 |
 | 요약·채팅·근거·검색·스냅샷 | D-06~D-09 | 완료 |
-| 규칙·용량·DUR | D-10~D-12 | 완료(DUR 약사 검토·추가 목록은 P-R02~P-R04) |
+| 규칙·용량·DUR | D-10~D-12 | 완료(검사값 추이 변수 포함. DUR 약사 검토·추가 목록은 P-R02~P-R04) |
 | 데이터 저장·변환·매처·계산·구조 규칙 | D-13~D-17 | 완료 |
 | 배포 | D-18 | 완료 |
 | 답변 안전 장치·게이트·기록 블록·출력 속도 | D-19~D-24 | 완료 |
@@ -106,6 +110,7 @@ runtime ─ profile=clinical → api.create_app                    (/internal/v1
 | 일반 사용자 프로필 | D-26~D-29, D-31, D-32, D-35 | 완료 |
 | OCR 경계 | D-30 | 완료 · 운영 확인 남음(실제 호출·인식률 P-R15) |
 | 공개 약·상병 데이터 | D-33, D-34 | 완료 · 운영 확인 남음(원본 미적재 P-R15) |
+| 의료진 음성 입력 | D-36~D-39, D-41, D-42 | 완료 · 운영 확인 남음(실제 엔진 호출·인식 품질 P-R16). D-40 전처리는 보류 |
 
 ### D-01. API 계층 (`api.py`)
 - 연결: R-F01, R-F05, R-F06, R-F11, R-F22, R-N01, R-N02, R-N10, R-N14
@@ -201,8 +206,21 @@ runtime ─ profile=clinical → api.create_app                    (/internal/v1
 
 ### D-10. 규칙 평가 2단계 (`services/clinical_recommendation/`, `services/emr_mapping.py`, `services/clinical_corpus.py`)
 - 연결: R-F10, R-F11, R-F17, R-F30, R-N06, R-N09
-- 상태: 완료(병원 코드표·추이 변수는 P-R06·P-R07)
+- 상태: 완료(병원 코드표는 P-R06)
 - EMR 검사·처방·상병을 말뭉치 개념과 사이트 코드 매핑(`AX_G_SITE_CODE_MAP_PATH`)으로 `PatientFacts`로 바꾼다. 단위·범위 검사를 통과한 값만 사실이 되고, 실패는 `mapping_issues`.
+- 추이 변수(`emr_mapping._trends`, P-R07): 개념마다 최신 값 외에 단위·범위 검사를 통과한 날짜 있는 값 전부를 시계열로 모은다(같은 시각은 뒤 값, 시간대 있는 시각은 서울 시간으로 맞춤). 계산은 결정적이며 비교할 값이 없으면 변수를 만들지 않는다(`missing`). 결과는 `LabValue(matched_by="derived")`로 더하고 `raw_unit`에 계산 방법을, `test_date`에 최신 측정일을 넣는다.
+
+| 변수 | 입력 | 계산 |
+|---|---|---|
+| `SCr_rise_mg_dl_48h` | SCr | 최신 값 − 최신 측정 전 48시간 안 이전 값의 최저값 |
+| `SCr_rise_pct_7d` / `SCr_rise_pct_4wk` | SCr | (최신 값 ÷ 이전 7일 / 28일 안 최저값 − 1) × 100 |
+| `Na_rise_24h` | Na | 최신 값 − 이전 24시간 안 최저값 |
+| `eGFR_change_pct` | eGFR 시계열 | (최신 값 ÷ 직전 측정값 − 1) × 100 |
+| `UACR_ratio_to_prior` | UACR | 최신 값 ÷ 직전 측정값 |
+| `eGFR_decline_per_year` | eGFR 시계열 | 최신 측정 전 2년 안 값들의 최소제곱 기울기 × −365.25(감소가 양수). 값 2개 이상·기간 90일 이상일 때만 |
+| `FPG_confirmed_count_ge126` | FPG | 126 mg/dL 이상인 측정 날짜 수(날짜 있는 FPG가 하나라도 있을 때) |
+
+  eGFR 시계열은 검사실 보고 eGFR이 2개 이상이면 그것을, 아니면 크레아티닌마다 CKD-EPI 2021(현재 나이·성별, 18세 이상)로 계산한 값을 쓴다(두 출처를 섞지 않는다). 기준 정의가 원문에 없는 `SCr_rise_pct`·`weight_loss_pct`·`HBsAg_positive_months`는 계산하지 않는다(요구사항 6절 확인 필요).
 - 규칙 조건식은 3값 논리(참·거짓·모름)로 평가해 `met`/`possible`과 `matched`/`missing`을 만든다.
 - 정렬: `primary` → `reference`, `met` → `possible`, 기록·처방·검사값 근거 → 나이만 맞는 선별. `possible`(과 `reference`)은 최대 `AX_G_RECOMMENDATION_MAX_POSSIBLE`(기본 12)개, 규칙 근거 문단은 `AX_G_RECOMMENDATION_MAX_EVIDENCE`(기본 10)개. 줄이면 `meta.assessment`와 AI 입력이 함께 줄어든다.
 - 규칙 근거 문단은 검색이 아니라 같은 `claim_id`로 직접 연결하고, 번호는 응답 `evidence[].n`과 맞춘다.
@@ -414,6 +432,77 @@ runtime ─ profile=clinical → api.create_app                    (/internal/v1
 - `PrescriptionSummary`: `items[{code, name, purpose}]`(`purpose` = e약은요 효능 첫 문장, 120자 상한, 없으면 `null`), `unmapped_count`, `alert_count`, `alert_types`(중복 제거). `meta.prescription.summary`로 보내고, 인식 결과 블록의 약 줄은 `• 약: 제품명 (성분) — 용도`.
 - 건강 질의응답에는 요약을 붙이지 않는다.
 
+### D-36. STT 경계 (`services/ports.py`의 `SpeechToTextClient`, `adapters/openai_stt.py`, `config.py`, `runtime.py`)
+- 연결: R-F41, R-F44, R-N19
+- 상태: 완료 · 운영 확인 남음(실제 OpenAI·GPU 서버 호출, P-R16)
+- 포트: `async transcribe(audio: bytes, audio_format: AudioFormat, *, language: str | None, prompt: str | None) -> SpeechText`. `AudioFormat = Literal["webm", "ogg", "wav", "mp3", "m4a", "mp4", "flac"]`(OpenAI 전사 API가 받는 형식), `SpeechText(text: str, language: str | None)`. 실패는 `errors.SttFailedError(reason)`(분류 문자열만), 말이 없으면 빈 문자열. 구현은 음성을 저장하거나 로그에 남기지 않는다.
+- 어댑터 하나로 두 엔진을 처리한다: `OpenAISpeechToTextClient(api_key, model, *, base_url=None, timeout_seconds)`. `openai.AsyncOpenAI(max_retries=0)`의 `audio.transcriptions.create(model, file=(f"audio.{format}", bytes, mime), language, prompt, response_format="json")`를 부른다. `openai`는 `base_url` 없음, `openai_compatible`은 `base_url=AX_G_STT_URL`, 키가 없으면 `"EMPTY"`(로컬 서버). 응답의 `text`만 읽고, `language`는 요청한 값을 돌려준다(n-note 어댑터는 응답에 없는 `languages` 속성을 읽어 항상 `None`이었다).
+- 실패 분류: 시간 초과 `stt_timeout`, HTTP 상태 `stt_http_<code>`, 응답 형식 오류 `stt_invalid_response`, 그 밖 `stt_error`. 엔진 원문 오류는 응답·로그에 넣지 않는다.
+- 설정(`config.py`): `stt_provider: Literal["none", "openai", "openai_compatible"] = "none"`, `stt_url`, `stt_secret`(SecretStr), `stt_model: str | None`(`openai`는 비면 `gpt-4o-transcribe`, `openai_compatible`은 필수 — 서버가 띄운 모델 이름), `stt_timeout_seconds`(기본 30), `stt_max_audio_bytes`(기본 10MB, 1KB~25MB), `stt_prompt`(D-39), `stt_require_local: bool = False`. 검사: `openai_compatible`인데 URL·모델이 없으면 `ConfigurationError`, `stt_require_local`인데 `openai`면 `ConfigurationError`(R-N19).
+- 조립(`runtime.py`, clinical 프로필): `_stt_client(settings)` — `none`이면 `None`, `openai`인데 키(`AX_G_STT_SECRET` → `OPENAI_API_KEY`)가 없으면 `stt_unavailable provider=openai reason=no_api_key` 경고 후 `None`, 그 밖에는 클라이언트를 만들고 종료 시 닫는다. 로그 `api_profile ... stt=<provider|none>`.
+- 근거: OCR 경계(D-30)의 `_openai_ocr_client`·`OcrClient`와 같은 모양. n-note `adapters/openai_stt.py`·`adapters/model_providers.py`(검토 문서: [n-note-main.md](../n-note-main.md) 3179·3004행)
+- 대안과 선택 이유: (1) 예전 ai_health처럼 API 프로세스 안에서 faster-whisper 실행 — 모델 파일·GPU 의존성이 API 이미지에 들어가고 추론이 요청 처리와 자원을 다툰다. (2) 엔진별 어댑터 — 로컬 Whisper 서버(vLLM 등)가 같은 OpenAI 형식을 내므로 중복이다. OpenAI SDK 어댑터 하나 + `base_url` 교체를 쓴다. Provider(D-05)는 채팅용 Pydantic AI 경계라 재사용하지 않는다(키·주소·제한 시간이 다르다).
+
+### D-37. 전사 API (`api.py`, `errors.py`, `services/speech.py`의 `decode_audio`)
+- 연결: R-F42, R-N19, R-N20
+- 상태: 완료
+- 라우트: `POST /internal/v1/transcriptions`(clinical 프로필에만, STT가 꺼져 있어도 라우트는 있다 — Bridge가 404와 꺼짐을 구분하도록). JSON 응답, SSE 아님.
+- 요청 `TranscriptionRequestBody`(추가 필드 금지): `audio_base64: NonBlankText`, `audio_format: AudioFormat`, `language: str = "ko"`(소문자 2자). 환자 ID를 받지 않고 환자 문맥 저장소를 읽지 않는다.
+- 응답 `TranscriptionBody`: `text`(비식별화한 전사문, D-42), `language`, `provider`(`openai`·`openai_compatible`), `model`, `removed_segments: int`, `redaction_count: int`.
+- 처리 순서: STT 클라이언트 없음 → `SttUnavailableError` → `503 STT_UNAVAILABLE` / base64 길이로 복호화 크기를 먼저 추정해 상한 초과면 복호화하지 않고 400 / `base64.b64decode(validate=True)` / 크기 상한 / 형식 서명 확인(`webm` `1A45DFA3`, `ogg` `OggS`, `wav` `RIFF`+`WAVE`, `flac` `fLaC`, `mp3` `ID3` 또는 프레임 동기 `0xFFE`, `mp4`·`m4a` 4~8바이트 `ftyp`) → 실패는 `InvalidAudioError` → `400 INVALID_AUDIO` / STT 호출(`SttFailedError` → `502 STT_FAILED`) / 정리(D-38) / 빈 결과 → `SpeechNotRecognizedError` → `422 SPEECH_NOT_RECOGNIZED` / 비식별화(D-42).
+- `/ready`의 `ReadinessBody`에 `stt: Literal["disabled", "configured"]`를 추가한다. `status` 판정에는 넣지 않는다(R-N20).
+- JSON base64를 쓰는 이유: 처방전 이미지(D-27)와 같은 방식이고 multipart 파싱용 새 패키지가 필요 없다. 크기는 약 1.33배가 된다. Bridge가 multipart를 원하면 요구사항부터 바꾼다(요구사항 6절 확인 필요).
+- 하지 않는 것: 전사문으로 채팅·추천 호출, 전사문을 환자 문맥에 저장, 비식별화 전 전사문 반환, 키보드 질문 비식별화.
+
+### D-38. 전사문 정리 (`services/speech.py`)
+- 연결: R-F43
+- 상태: 완료
+- `clean_transcript(text: str) -> CleanedTranscript(text: str, removed: int)`(결정적, 외부 호출 없음).
+- 문장 나누기: `.?!。` 뒤 공백, 줄바꿈. 비교 키: 공백·문장부호를 지운 문장.
+- 환각 문구: 비교 키 **전체**가 목록의 정규식과 `fullmatch`일 때만 그 문장을 지운다. 목록에는 앞뒤 `.*`로 흔한 단어를 감싸는 패턴을 두지 않는다. 기본 목록: `(끝까지)?시청해(주셔서|줘서)(정말)?(감사합니다|고맙습니다)`, `구독(과|하고)?좋아요(와|랑)?(알림설정)?(부탁드립니다|부탁드려요|눌러주세요)`, `(MBC|KBS|SBS|YTN|JTBC|MBN)뉴스[가-힣]{2,4}(입니다|기자입니다)`, `자막(제공|제작)(및광고)?[가-힣A-Za-z]*`, `다음(영상|시간)에?(서)?(또)?(만나요|뵙겠습니다)`.
+- 반복 루프: 같은 비교 키 문장이 3회 이상 연속이면 하나만, 같은 단어가 6회 이상 연속이면 하나만 남긴다.
+- 그 밖에는 글자를 바꾸지 않는다(약품명·숫자·단위 교정 없음 — 교정은 의사 확인 단계에서 한다). 남은 문장은 원래 구분자로 다시 잇는다.
+- n-note 필터(`HallucinationFilter`)와 다른 점: `.*(구독|좋아요|알림설정).*(부탁|눌러).*`·`.*자막.*`처럼 넓은 패턴을 쓰지 않는다. 마침표 없는 발화 한 문장에 "좋아요"와 "부탁"이 함께 있으면 전체가 지워지는 것을 확인했다(요구사항 R-F43 수용 기준의 두 문장).
+
+### D-39. STT 문맥 힌트 (`prompts/speech.py`, `config.py`)
+- 연결: R-F44
+- 상태: 완료
+- `DEFAULT_STT_PROMPT`: "의료진의 임상 질문입니다."와 자주 쓰는 검사 약어(eGFR, CrCl, HbA1c, BUN, AST, ALT, INR, CBC 등)·약품 성분명 목록. 환자 정보·EMR 값은 넣지 않는다. 버전 문자열(`STT_PROMPT_VERSION`)을 두어 `stt_usage` 로그와 평가 결과에 남긴다.
+- `AX_G_STT_PROMPT`로 바꾼다. 길이 상한 200자(가정 — Whisper 프롬프트는 약 224토큰까지만 쓰고 앞부분부터 버린다). 넘으면 `ConfigurationError`.
+- 목록 구성(어떤 성분명을 넣을지)은 STT 평가(P-R16) 결과로 정한다. 초기 목록은 말뭉치 용량 규칙 약 목록(`/internal/v1/clinical-recommendations/findings`의 약 목록)에서 고른다(가정).
+
+### D-40. 음성 전처리 — 보류
+- 연결: R-F45
+- 상태: 보류(사용자 결정 2026-12-03)
+- 질문: 로컬 Whisper에 전처리가 꼭 필요한가, 후처리로 되지 않는가.
+- 판단: 전처리는 두 가지 일을 한다. (1) 형식 변환 — 로컬 서버가 브라우저 녹음(`webm`/opus)을 디코딩하지 못하면 전사 자체가 실패하므로 후처리로 대신할 수 없다. 그러나 이 API가 할 필요는 없다. GPU 서버의 Whisper 서버가 ffmpeg로 디코딩하거나, Bridge가 `wav`·`ogg`로 녹음하면 된다. (2) 무음 걸러내기 — Whisper는 무음에서 방송 자막 문구를 지어낸다. 알려진 문구는 후처리(D-38)가 지우고, 그 밖의 지어낸 문장은 의사가 확인 단계에서 지운다. 의사 질의는 버튼을 누르고 말하는 짧은 녹음이라 완전한 무음 클립은 드물다.
+- 그래서 이 API에는 전처리를 넣지 않는다(새 패키지 `av`·`numpy` 불필요). GPU 서버에서 `webm` 전사가 실패하거나, STT 평가(P-R16)에서 무음 환각이 문제가 되면 다시 연다. 재개할 때의 설계: 같은 포트를 구현하는 감싸기, 디코딩 길이 상한은 프레임마다 검사(n-note `decode_to_pcm`은 전부 디코딩한 뒤 검사해 상한이 메모리를 막지 못했다), 짧은 발화를 무음으로 판정하지 않는 말소리 기준.
+
+### D-41. 음성 입력 배포 설정 (`compose.yaml`, `.env.example`, `docs/linux_docker_build.md`)
+- 연결: R-F41, R-N19
+- 상태: 완료 · 운영 확인 남음(실제 OpenAI·GPU 서버 호출, P-R16)
+- 배치(사용자 결정 2026-12-03): OpenAI STT는 GPU 없는 API 서버에서 그대로 쓴다. 로컬 Whisper는 별도 GPU 서버에서 운영자가 띄우며, 이 저장소의 compose는 그 서버를 만들지 않는다(개발 PC에는 GPU가 없다).
+- `compose.yaml`의 `ax-g-ai` 서비스 `environment`에 `AX_G_STT_PROVIDER: ${AX_G_STT_PROVIDER:-none}`, `AX_G_STT_URL`·`AX_G_STT_MODEL`·`AX_G_STT_REQUIRE_LOCAL`(`${이름:-}`, 빈 값은 미설정)을 둔다(D-18 관례: 설정은 셸 값, 비밀값만 `.env`). 키(`AX_G_STT_SECRET`)는 `.env`에만 둔다.
+- OpenAI: `AX_G_STT_PROVIDER=openai`, 키는 `AX_G_STT_SECRET` 또는 기존 `OPENAI_API_KEY`. 호출은 기존 `ai-provider-egress` 네트워크로 나간다.
+- 로컬 Whisper: `AX_G_STT_PROVIDER=openai_compatible`, `AX_G_STT_URL=http://<GPU 서버>:<포트>/v1`, `AX_G_STT_MODEL=<서버가 띄운 모델 이름>`, 필요하면 `AX_G_STT_REQUIRE_LOCAL=true`. 다른 호스트로 나가는 호출도 `ai-provider-egress`(internal 아님)를 쓴다. GPU 서버 포트는 API 서버에서만 닿게 방화벽으로 막는다(운영자).
+- 끄기·되돌리기: `AX_G_STT_PROVIDER=none` 후 `ax-g-ai` 재기동(Two-way).
+
+### D-42. 전사문 비식별화 (`services/speech.py`)
+- 연결: R-F46, R-N19
+- 상태: 완료
+- 범위: 음성 경로의 전사문만(사용자 결정 2026-12-03). 키보드 질문과 기존 채팅·추천 API의 `question`은 바꾸지 않는다.
+- `redact_transcript(text: str) -> RedactedTranscript(text: str, count: int)`(결정적, 외부 호출 없음). 순서: 정리(D-38) 뒤에 실행한다.
+- 규칙(n-note `TranscriptRedactor`를 기반으로 오탐을 줄여 옮김):
+  - `[주민등록번호]`: 6자리-7자리(뒤 첫 자리 1~4), 하이픈 선택.
+  - `[이메일]`: 일반 이메일 형식.
+  - `[전화번호]`: `01x`·지역번호로 시작하는 9~11자리(하이픈·공백 허용), 한글로 읽은 번호(`공일공 …`, 숫자 단어 10~11개).
+  - `[등록번호]`: 이름표(`환자번호`·`등록번호`·`병록번호`·`차트번호`·`MRN`) 뒤 4자 이상 영숫자. 이름표는 남긴다.
+  - `[생년월일]`: 이름표(`생년월일`) 뒤 날짜(`YYYY-MM-DD`·`YYYY년 M월 D일`·6자리).
+  - `[이름]`: 이름표(`성함`·`성명`·`환자 이름`·`환자명`·`보호자 이름`·`보호자명`) 뒤 성씨로 시작하는 2~3자, 그리고 성씨로 시작하는 2~3자 뒤에 `님`·`씨`가 붙은 말. 호칭·직함 목록(`선생`·`교수`·`박사`·`원장`·`과장`·`주임`·`전공의`·`전문의`·`인턴`·`고객`·`기사` 등)은 제외한다.
+- n-note와 다른 점: 이름표에서 단독 `이름`을 뺀다("성분 이름은 심바스타틴"에서 성씨 `심`으로 시작하는 약품명이 지워지는 오탐). 자리표시자는 n-note의 `[[PERSON_1]]` 대신 의사가 화면에서 바로 읽을 수 있는 한국어 `[이름]` 등으로 한다. 로컬 NER은 새 패키지가 필요해 쓰지 않는다.
+- 한계: 문맥 없이 말한 이름("철수가 열이 나요")은 가리지 못한다. 의사가 전사문을 확인하는 단계가 마지막 방어선이다.
+- 예외가 나면 전사문을 돌려주지 않는다(`SttFailedError("stt_redaction_failed")` → 502). 덜 가린 텍스트가 나가지 않게 한다.
+
 ## 4. 주요 흐름
 
 ### 4.1 추천 의견 (`POST /internal/v1/clinical-recommendations/stream`)
@@ -457,7 +546,16 @@ sequenceDiagram
         → 앞부분 점검·문장 검증 → SSE meta(prescription{…, summary, sources}·evidence) / delta … / [처방전 인식 결과] / [처방 점검 — DUR] / done
 ```
 
-### 4.3 데이터 갱신
+### 4.3 의료진 음성 질의 (`POST /internal/v1/transcriptions`)
+
+```text
+의사 녹음(Bridge 화면) → Bridge → base64·크기·형식 서명 검사(400) → STT 꺼짐이면 503
+        → STT 포트(OpenAI 또는 로컬 Whisper, 문맥 힌트 D-39, 실패 502, 음성 저장 없음)
+        → 전사문 정리 D-38(결정적, 빈 결과 422) → 비식별화 D-42([이름] 등) → JSON {text, removed_segments, redaction_count, …}
+Bridge 화면: 전사문 표시 → 의사가 확인·수정 → 기존 clinical-chat / clinical-recommendations에 question으로 호출
+```
+
+### 4.4 데이터 갱신
 
 ```text
 YAML 원천      → build_corpus.py           → text_data/corpus/*.jsonl → ax-g-ai-load-corpus    → corpus 릴리스
@@ -480,12 +578,14 @@ DUR CSV        → ax-g-ai-build-dur         → data/dur                 → ax
 | DUR·기록·인식 결과 블록, 처방전 요약 | 코드(고정 블록·데이터) | 없음 |
 | 프롬프트 데이터 빈칸(처방일·측정 시점) | 코드가 명시 | 빈칸을 추측으로 채울 여지를 줄임 |
 | 처방전 OCR | 외부 비전 모델 또는 OCR | 코드 추출·대조·DUR은 코드(D-29). 오인식은 `unmapped_codes`로 드러나며 이름으로 추정하지 않는다 |
+| 음성 전사 | OpenAI 또는 로컬 Whisper(확률적) + 입력 검사·전사문 정리·비식별화(코드) | 전사문은 입력 초안이다. 판정·답변에는 의사가 확인한 `question`만 들어가며, 그 뒤는 기존 결정적 경로를 그대로 탄다. 품질은 STT 평가(P-R16) |
 | 답변 문장(임상·일반 사용자) | LLM | 앞부분 점검(D-06)과 문장 검증(D-21)을 통과한 문장만 나간다. 임상은 출시 게이트(D-22), 일반 사용자 품질 기준은 확인 필요 |
 
 ## 6. 관측성
 
 - 요청마다 `X-Request-ID`, 실패 시 오류 코드와 Provider 실패 분류를 로그에 남긴다. 질문·EMR·답변·OCR 원문은 쓰지 않는다.
 - 근거는 ID와 미검수 개수만, 규칙·DUR은 건수만 쓴다.
+- 음성 전사: `stt_usage provider model prompt_version audio_bytes duration_ms chars removed_segments redactions`, `stt_failed reason`, `stt_no_speech`, `stt_unavailable`. 음성·전사문은 로그·추적 본문(`AI_TRACE_CONTENT`와 무관하게)에 쓰지 않는다.
 - Provider 사용량: `provider_usage`. OCR 사용량: `ocr_usage`. 처방전 분석: `consumer_prescription_analyzed`. 데이터 상태: `drug_info_loaded`·`drug_info_unavailable`·`ocr_unavailable`.
 - 답변 품질 사건: `answer_verified`, `provider_answer_rejected`, `provider_answer_fallback`, `dur_commentary_skipped`, `server_answer kind=dur_only`, `provider_thinking_exhausted`. 집계 명령은 [linux_docker_build.md](linux_docker_build.md).
 - 근거 노출 기록(`evidence_exposure`)과 검수 피드백(`review_feedback`)은 스키마만 있고 기록 경로는 없다(구현 계획서 후속 제안).
@@ -534,6 +634,12 @@ DUR CSV        → ax-g-ai-build-dur         → data/dur                 → ax
 | R-F38 | D-33 |
 | R-F39 | D-29, D-34 |
 | R-F40 | D-35 |
+| R-F41 | D-02, D-36, D-41 |
+| R-F42 | D-37 |
+| R-F43 | D-38 |
+| R-F44 | D-36, D-39 |
+| R-F45 | D-40 |
+| R-F46 | D-42 |
 | R-N01 | D-01, D-05 |
 | R-N02 | D-01 |
 | R-N03 | D-02 |
@@ -552,10 +658,15 @@ DUR CSV        → ax-g-ai-build-dur         → data/dur                 → ax
 | R-N16 | D-31 |
 | R-N17 | D-27, D-28, D-29 |
 | R-N18 | D-26, D-32 |
+| R-N19 | D-36, D-37, D-41, D-42 |
+| R-N20 | D-17, D-37 |
 
 ## 8. 가정, 확인 필요, 승인 지점
 
 - 가정: Bridge가 인증·인가와 같은 환자 준비 요청의 직렬화를 맡는다(D-01, D-04). 앱 백엔드가 consumer 사용자 인증·요청 제한·이력 관리를 맡는다(D-27).
 - 확인 필요(임상): DUR 별칭·염 단어·제외 단어와 노인 기준 나이(D-12), 생성 문장 평가 기준, 문장 검증 오탐·미탐률(D-21), `capable`의 OpenAI 경로 품질(D-06), Bridge의 조각 단위 `delta`·200 고정 안내 처리(D-01, D-24).
 - 확인 필요(consumer): OCR 인식률과 OpenAI 데이터 보관 조건(D-30), 일반 지식 허용 정책(D-28), 약가마스터 제품코드 ↔ DUR 제품코드 일치율(D-34), 답변·OCR 평가셋.
-- 승인 지점: 출시 게이트 기준 완화(D-22), 실제 PHI의 외부 Provider 전송(D-05, One-way), 운영 전환 시 API 인증·감사·Redis TLS(D-01, D-04), 스키마 마이그레이션 추가(D-13, One-way — 백업 후 적용), SGLang 사용자 처리기 옵션(D-18), OCR 엔진 변경(D-30, One-way — 보낸 이미지는 되돌릴 수 없음), consumer 호스트 포트 공개·인증·TLS와 DB 읽기 전용 계정(D-31, Two-way).
+- 가정(음성): Bridge가 녹음·전사문 확인·수정을 맡는다(D-37). 로컬 Whisper 서버가 OpenAI 전사 API 형식을 낸다(D-36). 문맥 힌트 200자, 크기 10MB 기본값(D-36, D-39).
+- 확인 필요(음성): `consumer` 음성 입력, multipart 요구 여부(D-37), GPU 서버의 Whisper 서버 종류·모델·`webm` 지원(D-40, D-41), STT 평가셋·합격 기준(P-R16).
+- 결정(음성, 2026-12-03): OpenAI 음성 전송은 선택 기능으로 구현 우선(켜면 One-way, 끄기는 Two-way), 전사문 비식별화는 음성 경로만(D-42), 전처리 보류(D-40), 로컬 Whisper는 별도 GPU 서버(D-41).
+- 승인 지점: STT 비용(D-41), 출시 게이트 기준 완화(D-22), 실제 PHI의 외부 Provider 전송(D-05, One-way), 운영 전환 시 API 인증·감사·Redis TLS(D-01, D-04), 스키마 마이그레이션 추가(D-13, One-way — 백업 후 적용), SGLang 사용자 처리기 옵션(D-18), OCR 엔진 변경(D-30, One-way — 보낸 이미지는 되돌릴 수 없음), consumer 호스트 포트 공개·인증·TLS와 DB 읽기 전용 계정(D-31, Two-way).

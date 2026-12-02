@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
+from ax_g_ai.services.clinical_calculations import ckd_epi_2021_egfr
 from ax_g_ai.services.clinical_corpus import PatientFacts, evaluate
 from ax_g_ai.services.emr_mapping import ConceptCatalog, ConceptMapError, SiteCodeMap, map_emr, normalize_kcd
 
@@ -18,6 +20,9 @@ TESTS = [
     {"id": "Glucose", "section": "labs", "unit": "mg/dL", "range": [10, 2000], "loinc": [], "corpus_ids": ["Glucose"], "aliases": []},
     {"id": "Triglycerides", "section": "labs", "unit": "mg/dL", "loinc": [], "corpus_ids": ["TG", "Triglycerides"], "aliases": ["TG"]},
     {"id": "weight_kg", "section": "vitals", "unit": "kg", "corpus_ids": ["weight_kg"], "aliases": []},
+    {"id": "Na", "section": "labs", "unit": "mmol/L", "range": [90, 200], "loinc": [], "corpus_ids": ["Na"], "aliases": []},
+    {"id": "UACR", "section": "labs", "unit": "mg/g", "range": [0, 50000], "loinc": [], "corpus_ids": ["UACR"], "aliases": []},
+    {"id": "FPG", "section": "labs", "unit": "mg/dL", "range": [10, 2000], "loinc": [], "corpus_ids": ["FPG"], "aliases": []},
     {"id": "CBC", "section": "panels", "corpus_ids": ["CBC"], "aliases": ["CBC"], "members": []},
 ]
 DRUGS = [
@@ -129,6 +134,86 @@ class LabMappingTest(unittest.TestCase):
             SiteCodeMap.from_dict({"labs": [{"code": "Z", "concept": "NotAConcept"}]}, catalog())
 
 
+TREND_SITE = {"labs": [
+    {"code": "CR", "concept": "SCr", "unit": "mg/dL"}, {"code": "GFR", "concept": "eGFR", "unit": "mL/min/1.73m2"},
+    {"code": "NA", "concept": "Na", "unit": "mmol/L"}, {"code": "ACR", "concept": "UACR", "unit": "mg/g"},
+    {"code": "FBS", "concept": "FPG", "unit": "mg/dL"},
+]}
+TRENDS = ("SCr_rise_mg_dl_48h", "SCr_rise_pct_7d", "SCr_rise_pct_4wk", "Na_rise_24h", "eGFR_change_pct",
+          "UACR_ratio_to_prior", "eGFR_decline_per_year", "FPG_confirmed_count_ge126")
+
+
+def trend_facts(rows: list[tuple[str, object, str | None]], context: dict[str, object] | None = None) -> dict[str, float]:
+    cat = catalog()
+    labs = [{"examCode": code, "value": value, **({"testDate": date} if date else {})} for code, value, date in rows]
+    return dict(map_emr({"labResultList": labs, "calculationContext": context or {}}, cat, SiteCodeMap.from_dict(TREND_SITE, cat)).facts.values)
+
+
+class TrendVariableTest(unittest.TestCase):
+    def test_creatinine_rise_uses_the_lowest_earlier_value_inside_each_window(self) -> None:
+        values = trend_facts([
+            ("CR", "0.8", "2026-08-01 09:00:00"),  # 32일 전: 4주 기간 밖
+            ("CR", "1.2", "2026-08-30 09:00:00"),  # 4일 전: 7일·4주 기간 안, 48시간 밖
+            ("CR", "1.0", "2026-09-02 10:00:00"),  # 47시간 전
+            ("CR", "1.5", "2026-09-04 09:00:00"),
+        ])
+        self.assertAlmostEqual(values["SCr_rise_mg_dl_48h"], 0.5)
+        self.assertAlmostEqual(values["SCr_rise_pct_7d"], 50.0)
+        self.assertAlmostEqual(values["SCr_rise_pct_4wk"], 50.0)
+        self.assertTrue(evaluate({"var": "SCr_rise_mg_dl_48h", "op": ">", "value": 0.3}, PatientFacts(values=values)))
+
+    def test_no_earlier_value_in_window_or_undated_values_leave_trends_missing(self) -> None:
+        single = trend_facts([("CR", "1.5", "2026-09-04")])
+        self.assertTrue(set(TRENDS).isdisjoint(single))
+        undated = trend_facts([("CR", "1.0", None), ("CR", "1.5", "2026-09-04"), ("NA", "120", None), ("NA", "130", "2026-09-04")])
+        self.assertTrue(set(TRENDS).isdisjoint(undated))
+        outside = trend_facts([("CR", "1.0", "2026-09-01 08:00:00"), ("CR", "1.5", "2026-09-04 09:00:00")])
+        self.assertNotIn("SCr_rise_mg_dl_48h", outside)
+        self.assertAlmostEqual(outside["SCr_rise_pct_7d"], 50.0)
+        self.assertIsNone(evaluate({"var": "SCr_rise_mg_dl_48h", "op": ">", "value": 0.3}, PatientFacts(values=outside)))
+
+    def test_sodium_rise_within_24_hours(self) -> None:
+        values = trend_facts([("NA", "118", "2026-09-03 08:00:00"), ("NA", "121", "2026-09-03 20:00:00"), ("NA", "128", "2026-09-04 07:00:00")])
+        self.assertAlmostEqual(values["Na_rise_24h"], 10.0)
+
+    def test_timezone_aware_dates_are_compared_in_seoul_time(self) -> None:
+        values = trend_facts([("NA", "118", "2026-09-03T00:00:00+00:00"), ("NA", "128", "2026-09-04 08:30:00")])
+        self.assertAlmostEqual(values["Na_rise_24h"], 10.0)  # 09:00 서울 → 23.5시간 전
+
+    def test_reported_egfr_change_and_yearly_decline(self) -> None:
+        values = trend_facts([("GFR", "62", "2025-01-01"), ("GFR", "56", "2025-07-02"), ("GFR", "50", "2026-01-01")])
+        self.assertAlmostEqual(values["eGFR_change_pct"], -10.71, places=2)
+        self.assertAlmostEqual(values["eGFR_decline_per_year"], 12.0, delta=0.05)
+        short = trend_facts([("GFR", "62", "2026-08-01"), ("GFR", "50", "2026-09-01")])
+        self.assertIn("eGFR_change_pct", short)
+        self.assertNotIn("eGFR_decline_per_year", short)  # 기간 90일 미만
+
+    def test_egfr_trend_falls_back_to_creatinine_series_only_with_age_and_sex(self) -> None:
+        rows = [("CR", "1.0", "2026-08-01"), ("CR", "1.5", "2026-09-01")]
+        self.assertNotIn("eGFR_change_pct", trend_facts(rows))
+        values = trend_facts(rows, {"age_years": 60, "sex": "male"})
+        self.assertLess(values["eGFR_change_pct"], -35)
+        self.assertEqual(values["eGFR"], round(ckd_epi_2021_egfr(60, "male", 1.5), 1))  # 기존 최신 eGFR은 그대로
+
+    def test_uacr_ratio_and_fasting_glucose_count_by_date(self) -> None:
+        values = trend_facts([
+            ("ACR", "40", "2026-03-01"), ("ACR", "100", "2026-09-01"),
+            ("FBS", "130", "2026-08-01 08:00:00"), ("FBS", "128", "2026-08-01 09:00:00"), ("FBS", "110", "2026-08-15"),
+        ])
+        self.assertAlmostEqual(values["UACR_ratio_to_prior"], 2.5)
+        self.assertEqual(values["FPG_confirmed_count_ge126"], 1)
+        self.assertEqual(trend_facts([("FBS", "130", "2026-08-01"), ("FBS", "140", "2026-08-20")])["FPG_confirmed_count_ge126"], 2)
+
+    def test_trend_values_are_reported_as_derived_labs(self) -> None:
+        cat = catalog()
+        mapped = map_emr({"labResultList": [
+            {"examCode": "NA", "value": "118", "testDate": "2026-09-03 08:00:00"},
+            {"examCode": "NA", "value": "128", "testDate": "2026-09-04 07:00:00"},
+        ]}, cat, SiteCodeMap.from_dict(TREND_SITE, cat))
+        lab = next(item for item in mapped.labs if item.concept == "Na_rise_24h")
+        self.assertEqual((lab.matched_by, lab.test_date, lab.unit), ("derived", "2026-09-04 07:00:00", "mmol/L"))
+
+
 class MedicationMappingTest(unittest.TestCase):
     def test_korean_product_names_map_by_parenthesised_ingredients(self) -> None:
         mapped = map_emr({"medicineDtailList": [
@@ -212,6 +297,13 @@ class RepositoryCatalogTest(unittest.TestCase):
         mapped = map_emr({"medicineDtailList": [{"medCode": "x", "medName": "리피토정10mg(아토르바스타틴칼슘삼수화물)"}]}, cat)
         self.assertEqual(mapped.facts.medications, {"atorvastatin"})
         self.assertTrue(evaluate({"med_class": "statin"}, mapped.facts))
+
+    def test_aki_rule_reads_creatinine_trend_from_generated_catalog(self) -> None:
+        cat = ConceptCatalog.load(REPO_CORPUS)
+        rule = next(row for row in map(json.loads, (REPO_CORPUS / "diagnosis.jsonl").read_text(encoding="utf-8").splitlines()) if row["id"] == "334-C01-K1")
+        rows = [{"examCode": "2160-0", "value": value, "unit": "mg/dL", "testDate": date} for value, date in (("0.9", "2026-09-02 09:00:00"), ("1.3", "2026-09-03 09:00:00"))]
+        self.assertTrue(evaluate(rule["logic"], map_emr({"labResultList": rows}, cat).facts))
+        self.assertIsNone(evaluate(rule["logic"], map_emr({"labResultList": rows[1:]}, cat).facts))  # 이전 값이 없으면 모름
 
 
 if __name__ == "__main__":

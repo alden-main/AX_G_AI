@@ -92,6 +92,17 @@ class LayeringTest(unittest.TestCase):
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), "")
 
+    def test_speech_modules_never_reach_patient_context_or_answer_code(self) -> None:
+        # R-N20: 음성 전사는 EMR 변환기·환자 문맥 저장소·답변 생성에 닿지 않는다(간접 import 포함). 전사문은 질문 초안일 뿐이다.
+        forbidden = ("ax_g_ai.adapters.main_bridge", "ax_g_ai.adapters.redis_context_store", "ax_g_ai.services.patient_context_store",
+                     "ax_g_ai.services.clinical_chat", "ax_g_ai.services.clinical_grounding", "ax_g_ai.services.answer_stream",
+                     "ax_g_ai.adapters.provider", "ax_g_ai.api")
+        modules = ["ax_g_ai.services.speech", "ax_g_ai.prompts.speech", "ax_g_ai.adapters.openai_stt"]
+        script = (f"import sys; import {', '.join(modules)}; "
+                  f"print(','.join(sorted(m for m in sys.modules if m == 'ax_g_ai.api' or m.startswith({forbidden!r}))))")
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "")
+
     def test_edge_imports_no_profile_specific_code(self) -> None:
         self.assert_no_imports(module_files("edge"), ("ax_g_ai.adapters", "ax_g_ai.services", "ax_g_ai.api", "ax_g_ai.consumer_api",
                                                       "ax_g_ai.runtime", "ax_g_ai.config"))

@@ -24,8 +24,10 @@ import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ax_g_ai.corpus.files import CONCEPT_FILES
 from ax_g_ai.jsonl import read_jsonl
@@ -41,6 +43,7 @@ _TRANSDERMAL_FORM = re.compile(r"(패취|패치|patch)", re.I)
 _ORAL_FORM = re.compile(r"(정|캡슐|캅셀|시럽|과립|현탁|tab|cap|syrup)", re.I)
 _PARENS = re.compile(r"\(([^()]*)\)")
 _NUMBER = re.compile(r"^[+]?\d+(?:\.\d+)?$")
+_SEOUL = ZoneInfo("Asia/Seoul")
 
 
 def normalize_name(name: str) -> str:
@@ -342,7 +345,7 @@ def map_emr(source: Mapping[str, Any], catalog: ConceptCatalog, site_map: SiteCo
 
     역할: 검사(``labResultList``)·활력징후 목록의 값을 개념마다 가장 최근 것(``testDate``가 같거나 늦으면 교체) 하나로
     모은다. ``calculationContext``의 체중·혈청 크레아티닌은 같은 개념의 검사값이 없을 때만 쓰고, 그 뒤 eGFR·CrCl을
-    계산값으로 더한다. 값은 개념의 ``corpus_ids``(없으면 개념 ID) 이름으로, 나이는 ``age``로 넣는다. 처방은 성분·계열
+    계산값으로 더하고, 날짜 있는 측정값 전부로 추이 변수(``_trends``, R-F17·D-10)를 계산한다. 값은 개념의 ``corpus_ids``(없으면 개념 ID) 이름으로, 나이는 ``age``로 넣는다. 처방은 성분·계열
     사실로, 진단(``diagnosisList``)은 정규화한 KCD 코드 집합으로 바꾼다(목록이 없으면 ``None`` = 알 수 없음).
     입력:
         source: Bridge EMR payload.
@@ -353,8 +356,11 @@ def map_emr(source: Mapping[str, Any], catalog: ConceptCatalog, site_map: SiteCo
     site = site_map or SiteCodeMap()
     issues: list[MappingIssue] = []
     latest: dict[str, LabValue] = {}
+    history: dict[str, list[LabValue]] = {}
 
     def keep(value: LabValue) -> None:
+        if value.matched_by != "derived":
+            history.setdefault(value.concept, []).append(value)
         previous = latest.get(value.concept)
         if previous is None or (value.test_date or "") >= (previous.test_date or ""):
             latest[value.concept] = value
@@ -382,6 +388,8 @@ def map_emr(source: Mapping[str, Any], catalog: ConceptCatalog, site_map: SiteCo
         keep(LabValue("SCr", creatinine, "mg/dL", creatinine, "mg/dL", None, None, "emr_context"))
     for derived in _derived(latest, age, sex):
         keep(derived)
+    for trend in _trends(history, age, sex):
+        keep(trend)
     for concept, lab in latest.items():
         for corpus_id in (catalog.tests.get(concept) or {}).get("corpus_ids") or (concept,):
             values[corpus_id] = lab.value
@@ -583,6 +591,95 @@ def _derived(latest: Mapping[str, LabValue], age: float | None, sex: str | None)
         # 채팅 계산과 같은 Cockcroft-Gault 함수(실제 체중).
         crcl = cockcroft_gault_crcl(age, sex, weight.value, scr.value)
         result.append(LabValue("CrCl", round(crcl, 1), "mL/min", None, "Cockcroft-Gault(실제 체중)", scr.test_date, None, "derived"))
+    return result
+
+
+_Point = tuple[datetime, float]
+_DAY = timedelta(days=1)
+
+
+def _timestamp(value: str | None) -> datetime | None:
+    """검사일 문자열(ISO 8601, 날짜만 또는 날짜·시각)을 시간대 없는 서울 시각으로 읽는다. 읽을 수 없으면 ``None``."""
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed.astimezone(_SEOUL).replace(tzinfo=None) if parsed.tzinfo is not None else parsed
+
+
+def _series(values: Iterable[LabValue]) -> list[_Point]:
+    """날짜를 읽을 수 있는 값만 시각순으로 정렬한다. 같은 시각이 여러 번이면 나중에 들어온 값을 쓴다."""
+    by_time: dict[datetime, float] = {}
+    for lab in values:
+        moment = _timestamp(lab.test_date)
+        if moment is not None:
+            by_time[moment] = lab.value
+    return sorted(by_time.items())
+
+
+def _window_low(points: list[_Point], window: timedelta) -> tuple[float, float] | None:
+    """(최신 값, 최신 측정 전 ``window`` 안 이전 값들의 최저값). 기간 안에 이전 값이 없으면 ``None``."""
+    if len(points) < 2:
+        return None
+    latest_at, latest = points[-1]
+    earlier = [value for moment, value in points[:-1] if moment >= latest_at - window]
+    return (latest, min(earlier)) if earlier else None
+
+
+def _egfr_series(history: Mapping[str, list[LabValue]], age: float | None, sex: str | None) -> tuple[list[_Point], str]:
+    """eGFR 시계열과 출처. 검사실 보고값이 2개 이상이면 그것, 아니면 크레아티닌마다 CKD-EPI 2021로 계산한 값(섞지 않음)."""
+    reported = _series(history.get("eGFR", ()))
+    if len(reported) >= 2 or age is None or sex is None or age < 18:
+        return reported, "검사실 eGFR"
+    return [(moment, ckd_epi_2021_egfr(age, sex, scr)) for moment, scr in _series(history.get("SCr", ()))], "크레아티닌별 CKD-EPI 2021(현재 나이)"
+
+
+def _trends(history: Mapping[str, list[LabValue]], age: float | None, sex: str | None) -> list[LabValue]:
+    """날짜 있는 시계열 검사값에서 규칙의 추이 변수를 계산한다(정의는 설계서 D-10 표).
+
+    역할: 비교할 이전 값이 없거나 기간 조건을 채우지 못하면 그 변수를 만들지 않는다(규칙에서는 ``missing``).
+    날짜 없는 값은 쓰지 않는다. 결과의 ``raw_unit``에는 계산 방법, ``test_date``에는 최신 측정일을 넣는다.
+    입력:
+        history: 개념 ID → 단위·범위 검사를 통과한 측정값 목록(계산값 제외).
+        age: 나이(세). eGFR 계산 대체에만 쓴다.
+        sex: ``male``/``female``.
+    출력: 계산한 ``LabValue`` 목록(``matched_by="derived"``).
+    """
+    result: list[LabValue] = []
+
+    def add(concept: str, value: float, unit: str, method: str, source: str) -> None:
+        latest = max(history[source], key=lambda lab: _timestamp(lab.test_date) or datetime.min)
+        result.append(LabValue(concept, round(value, 2), unit, None, method, latest.test_date, None, "derived"))
+
+    scr = _series(history.get("SCr", ()))
+    if (pair := _window_low(scr, timedelta(hours=48))) is not None:
+        add("SCr_rise_mg_dl_48h", pair[0] - pair[1], "mg/dL", "48시간 안 최저 크레아티닌 대비 상승", "SCr")
+    for concept, days in (("SCr_rise_pct_7d", 7), ("SCr_rise_pct_4wk", 28)):
+        if (pair := _window_low(scr, timedelta(days=days))) is not None:
+            add(concept, (pair[0] / pair[1] - 1) * 100, "%", f"{days}일 안 최저 크레아티닌 대비 상승률", "SCr")
+    if (pair := _window_low(_series(history.get("Na", ())), timedelta(hours=24))) is not None:
+        add("Na_rise_24h", pair[0] - pair[1], "mmol/L", "24시간 안 최저 나트륨 대비 상승", "Na")
+    uacr = _series(history.get("UACR", ()))
+    if len(uacr) >= 2 and uacr[-2][1] > 0:
+        add("UACR_ratio_to_prior", uacr[-1][1] / uacr[-2][1], "ratio", "직전 측정 대비 배수", "UACR")
+
+    egfr, egfr_method = _egfr_series(history, age, sex)
+    egfr_source = "eGFR" if egfr_method == "검사실 eGFR" else "SCr"
+    if len(egfr) >= 2:
+        add("eGFR_change_pct", (egfr[-1][1] / egfr[-2][1] - 1) * 100, "%", f"직전 측정 대비 변화율({egfr_method})", egfr_source)
+        recent = [(moment, value) for moment, value in egfr if moment >= egfr[-1][0] - 730 * _DAY]
+        if len(recent) >= 2 and recent[-1][0] - recent[0][0] >= 90 * _DAY:
+            offsets = [(moment - recent[0][0]) / _DAY for moment, _ in recent]
+            mean_day, mean_value = sum(offsets) / len(offsets), sum(value for _, value in recent) / len(recent)
+            slope = sum((d - mean_day) * (value - mean_value) for d, (_, value) in zip(offsets, recent, strict=True)) / sum((d - mean_day) ** 2 for d in offsets)
+            add("eGFR_decline_per_year", -slope * 365.25, "mL/min/1.73m2/yr", f"2년 안 최소제곱 기울기({egfr_method})", egfr_source)
+
+    fpg = _series(history.get("FPG", ()))
+    if fpg:
+        dates = {moment.date() for moment, value in fpg if value >= 126}
+        add("FPG_confirmed_count_ge126", len(dates), "count", "126 mg/dL 이상인 측정 날짜 수", "FPG")
     return result
 
 
