@@ -18,6 +18,7 @@ from ax_g_ai.services.consumer_health import ConsumerHealthService
 from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, StaticCorpus
 from tests.services.test_clinical_chat import RecordingProvider
 from tests.services.test_consumer_health import evidence_index
+from tests.services.test_drug_info import fixture_drug_info
 from tests.services.test_dur_check import checker_from_snapshot, fixture_snapshot
 from tests.services.test_prescription import OCR_TEXT
 from tests.sse import post_stream
@@ -63,9 +64,11 @@ class ConsumerApiTest(unittest.TestCase):
         self.provider = RecordingProvider(deltas=("처방된 약을 쉬운 말로 설명합니다. ", "궁금한 점은 약사에게 물어보세요."))
         self.ocr = FakeOcr()
 
-    def client(self, *, service: bool = True, ocr: object | None = "default", max_image_bytes: int = 1024 * 1024) -> TestClient:
+    def client(self, *, service: bool = True, ocr: object | None = "default", max_image_bytes: int = 1024 * 1024,
+               drug_info: object | None = None) -> TestClient:
         return TestClient(create_consumer_app(
-            ConsumerHealthService(self.provider) if service else None, self.ocr if ocr == "default" else ocr,  # type: ignore[arg-type]
+            ConsumerHealthService(self.provider, drug_info=drug_info) if service else None,  # type: ignore[arg-type]
+            self.ocr if ocr == "default" else ocr,  # type: ignore[arg-type]
             corpus=self.corpus, max_image_bytes=max_image_bytes,
         ))
 
@@ -118,6 +121,27 @@ class ConsumerApiTest(unittest.TestCase):
             self.assertNotIn(identifier, self.provider.requests[0].input)
         self.assertFalse(any("111111111" in line or "홍길동" in line for line in logs.output))
         self.assertTrue(any("consumer_prescription_analyzed" in line and "medicines=2 unmapped=1" in line for line in logs.output))
+
+    def test_public_drug_information_summary_and_sources_reach_meta_and_the_provider(self) -> None:
+        response = post_stream(self.client(drug_info=fixture_drug_info()), "/v1/consumer/prescription-analysis",
+                               json={"image_base64": encoded(PNG)})
+        self.assertEqual(response.status_code, 200)
+        prescription = response.meta["prescription"]
+        self.assertEqual(prescription["summary"]["items"][0], {"code": "111111111", "name": prescription["medicines"][0]["product_name"],
+                                                               "purpose": "이 약은 고혈압에 사용합니다."})
+        self.assertEqual(prescription["summary"]["unmapped_count"], 1)
+        self.assertEqual(prescription["medicines"][0]["info_source"], "mfds_easy_drug")
+        self.assertEqual({source["id"] for source in prescription["sources"]},
+                         {"KR-HIRA-DRUG-STANDARD-CODE", "KR-MFDS-EASY-DRUG", "KR-HIRA-DISEASE-MASTER"})
+        self.assertEqual(prescription["diseases"][0]["name"], "합병증을 동반하지 않은 2형 당뇨병")
+        provider_input = self.provider.requests[0].input
+        self.assertIn("성인은 1회 1정, 1일 1회 복용합니다.", provider_input)
+        self.assertIn("어지러움이 나타날 수 있습니다.", provider_input)
+        self.assertIn("— 이 약은 고혈압에 사용합니다.", response.text)
+        self.assertEqual(len(self.provider.requests), 1)  # 요약을 위한 AI 추가 호출 없음
+        ready = self.client(drug_info=fixture_drug_info()).get("/ready").json()
+        self.assertEqual(ready["drug_info"], {"dataset_id": 7, "product_item": 2, "easy_drug": 2, "disease": 2})
+        self.assertIsNone(self.client().get("/ready").json()["drug_info"])
 
     def test_jpeg_and_data_urls_are_accepted(self) -> None:
         client = self.client()
@@ -184,6 +208,21 @@ class ConsumerRuntimeTest(unittest.TestCase):
         self.assertEqual(client.post("/internal/v1/patient-context/stream", json={}).status_code, 404)
         self.assertEqual(client.get("/ready").json()["status"], "not_ready")
         self.assertEqual(client.post("/v1/consumer/health-chat/stream", json={"question": "q"}).json()["code"], "AI_PROVIDER_UNAVAILABLE")
+
+    def test_openai_ocr_uses_the_openai_key_and_turns_off_without_one(self) -> None:
+        environment = {"OPENAI_API_KEY": "test-key", "AX_G_API_PROFILE": "consumer", "AX_G_OCR_PROVIDER": "openai"}
+        with patch.dict(os.environ, environment, clear=True), TestClient(create_runtime_app()) as client:
+            self.assertEqual(client.get("/ready").json()["ocr"], "configured")
+        # 자체 모델 모드처럼 OpenAI 키가 없으면 OCR만 꺼진다(질의응답은 동작, 처방전 분석 503).
+        environment = {"AI_PROVIDER": "openai_compatible", "AI_BASE_URL": "http://sglang:8000/v1", "AI_MODEL": "local",
+                       "AX_G_API_PROFILE": "consumer", "AX_G_OCR_PROVIDER": "openai"}
+        with patch.dict(os.environ, environment, clear=True), self.assertLogs("uvicorn.error", level="WARNING") as logs, \
+                TestClient(create_runtime_app()) as client:
+            ready = client.get("/ready").json()
+            ocr = client.post("/v1/consumer/prescription-analysis/stream", json={"image_base64": encoded(PNG)})
+        self.assertEqual((ready["status"], ready["ocr"]), ("ready", "not_configured"))
+        self.assertEqual(ocr.json()["code"], "OCR_UNAVAILABLE")
+        self.assertTrue(any("ocr_unavailable provider=openai reason=no_api_key" in line for line in logs.output))
 
     def test_default_profile_is_still_the_clinical_app(self) -> None:
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}, clear=True), TestClient(create_runtime_app()) as client:

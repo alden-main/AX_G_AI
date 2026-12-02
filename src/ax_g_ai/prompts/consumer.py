@@ -43,6 +43,7 @@ def prescription_instructions(*, allow_general_knowledge: bool) -> str:
 - 처방전에서 확인된 약마다 어떤 목적의 약인지와 복용할 때 알아 둘 점을 설명합니다. 약 이름은 입력의 제품명·성분명을 그대로 씁니다.
 - 약 목록과 병용·연령·임부 점검 결과는 서버가 답변 끝에 따로 붙이므로 목록을 다시 나열하지 말고, 점검 결과를 뒤집거나 안전하다고 단정하지 않습니다.
 - 목록에서 확인하지 못한 코드가 있으면 그 약은 처방전 원본이나 약사에게 확인하라고 안내합니다.
+- 효능·사용법·주의사항·상호작용·부작용은 입력의 식약처 약 정보에 있는 내용만 쉬운 말로 옮깁니다. 입력에 없는 용량·횟수·기간을 만들지 않고, 복용 방법은 처방전과 의사·약사의 지시가 우선이라고 안내합니다.
 """
     return "\n".join((
         _ROLE, "규칙:", _COMMON_RULES.strip(), rules.strip(), _GENERAL_KNOWLEDGE if allow_general_knowledge else _ATTRIBUTED_ONLY,
@@ -64,9 +65,10 @@ def compose_health_chat_input(question: str, history: Sequence[Mapping[str, str]
 def compose_prescription_input(analysis: Mapping[str, Any], evidence: Sequence[Mapping[str, object]]) -> str:
     """처방전 설명 입력: 분석 결과(OCR 원문 없음)와 근거."""
     data = {
-        "확인된 약": [{key: value for key, value in (
+        "확인된 약": [{key: _clip(value) for key, value in (
             ("제품명", medicine.get("product_name")), ("성분명", medicine.get("ingredient_name")),
-            ("효능", medicine.get("efficacy")), ("주의사항", medicine.get("precautions")),
+            ("효능", medicine.get("efficacy")), ("사용법", medicine.get("usage")), ("주의사항", medicine.get("precautions")),
+            ("상호작용", medicine.get("interactions")), ("부작용", medicine.get("side_effects")),
         ) if value} for medicine in analysis.get("medicines") or ()],
         "확인하지 못한 약 코드 수": len(analysis.get("unmapped_codes") or ()),
         "상병": [disease.get("name") or f"{disease.get('code')}(이름 미확인)" for disease in analysis.get("diseases") or ()],
@@ -81,6 +83,15 @@ def compose_prescription_input(analysis: Mapping[str, Any], evidence: Sequence[M
     parts.append(f"[요청]\n{PRESCRIPTION_REQUEST}")
     return "\n\n".join(parts)
 
+
+FIELD_LIMIT = 600
+
+
+def _clip(value: object) -> object:
+    """약 정보 항목을 ``FIELD_LIMIT``자로 자른다(입력 크기 상한, D-34)."""
+    if isinstance(value, str) and len(value) > FIELD_LIMIT:
+        return value[: FIELD_LIMIT - 1] + "…"
+    return value
 
 
 def _evidence_text(evidence: Sequence[Mapping[str, object]]) -> str:

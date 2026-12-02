@@ -231,3 +231,6 @@ text_data/assets/
 benchmarks/output/
 ax-g-ai-deploy-*.tar.gz
 ax-g-ai-deploy-*.tar.gz.sha256
+
+# 공개 약·상병 원본(약가마스터·상병마스터 CSV, e약은요 JSONL). 스냅샷 data/drug_info만 저장소·이미지에 넣는다.
+/drug_info/

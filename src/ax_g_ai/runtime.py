@@ -30,6 +30,7 @@ from ax_g_ai.services.clinical_recommendation import ClinicalRecommender, RuleCo
 from ax_g_ai.services.clinical_recommendation import read_rows as read_corpus_rows
 from ax_g_ai.services.consumer_health import ConsumerHealthService
 from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, CorpusSource, StaticCorpus
+from ax_g_ai.services.drug_info import DrugInfo
 from ax_g_ai.services.emr_mapping import SiteCodeMap
 from ax_g_ai.services.patient_context_store import ContextStore, PatientContextStore
 from ax_g_ai.services.ports import OcrClient
@@ -95,18 +96,45 @@ def _consumer_app(
     closers: list[Callable[[], object]] = [corpus.close]
     if ocr is not None:
         closers.append(ocr.aclose)
-    logger.info("api_profile profile=consumer ocr=%s reference_data=%s", settings.ocr_provider, lookup is not None)
+    logger.info("api_profile profile=consumer ocr=%s reference_data=%s", settings.ocr_provider if ocr is not None else "none", lookup is not None)
     return create_consumer_app(
         ConsumerHealthService(
             build_provider_client(ai_settings, instrumentation=instrumentation), lookup, evidence_limit=settings.evidence_max_chunks,
-            allow_general_knowledge=not settings.attributed_sources_only,
+            allow_general_knowledge=not settings.attributed_sources_only, drug_info=_drug_info(settings),
         ),
         ocr, corpus=corpus, on_shutdown=closers, stream_pacing=_stream_pacing(settings), max_image_bytes=settings.ocr_max_image_bytes,
     )
 
 
+def _drug_info(settings: RuntimeSettings) -> DrugInfo | None:
+    """공개 약·상병 데이터(D-34)를 기동 때 한 번 읽는다. 꺼져 있거나 DB·데이터셋이 없으면 경고 후 ``None``(이름·성분만 쓴다)."""
+    if not settings.drug_info_enabled:
+        return None
+    if settings.corpus_database_url is None:
+        logger.warning("drug_info_unavailable reason=no_database_url")
+        return None
+    import psycopg
+
+    from ax_g_ai.drug_info_store.reader import DrugInfoUnavailableError, read_active_drug_info
+
+    try:
+        drug_info = read_active_drug_info(settings.corpus_database_url.get_secret_value())
+    except DrugInfoUnavailableError as error:
+        logger.warning("drug_info_unavailable reason=%s", error)
+        return None
+    except psycopg.Error as error:
+        logger.warning("drug_info_unavailable reason=%s", type(error).__name__)
+        return None
+    counts = drug_info.counts()
+    logger.info("drug_info_loaded dataset_id=%s product_item=%d easy_drug=%d disease=%d", drug_info.dataset_id,
+                counts["product_item"], counts["easy_drug"], counts["disease"])
+    return drug_info
+
+
 def _ocr_client(settings: RuntimeSettings) -> OcrClient | None:
-    """처방전 OCR 클라이언트(D-30). ``none``이면 만들지 않는다(처방전 분석 503)."""
+    """처방전 OCR 클라이언트(D-30). ``none``이거나 ``openai`` 키가 없으면 만들지 않는다(처방전 분석 503)."""
+    if settings.ocr_provider == "openai":
+        return _openai_ocr_client(settings)
     if settings.ocr_provider != "ncp_clova":
         return None
     from ax_g_ai.adapters.ncp_ocr import NcpClovaOcrClient
@@ -116,6 +144,17 @@ def _ocr_client(settings: RuntimeSettings) -> OcrClient | None:
         settings.ocr_url or "", settings.ocr_secret.get_secret_value() if settings.ocr_secret else "",
         timeout_seconds=settings.ocr_timeout_seconds,
     )
+
+
+def _openai_ocr_client(settings: RuntimeSettings) -> OcrClient | None:
+    """OpenAI OCR 클라이언트. 키는 ``AX_G_OCR_SECRET``, 없으면 ``OPENAI_API_KEY``(자체 모델 모드에서도 OCR은 OpenAI를 쓸 수 있다)."""
+    api_key = settings.ocr_secret.get_secret_value() if settings.ocr_secret else os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        logger.warning("ocr_unavailable provider=openai reason=no_api_key")
+        return None
+    from ax_g_ai.adapters.openai_ocr import OpenAIOcrClient
+
+    return OpenAIOcrClient(api_key, settings.ocr_model, base_url=settings.ocr_url, timeout_seconds=settings.ocr_timeout_seconds)
 
 
 def _stream_pacing(settings: RuntimeSettings) -> StreamPacing | None:

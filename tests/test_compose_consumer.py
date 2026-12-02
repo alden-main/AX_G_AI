@@ -41,7 +41,7 @@ class ConsumerComposeTest(unittest.TestCase):
         self.assertNotIn("env_file", service)
         environment = service["environment"]
         self.assertEqual(environment["AX_G_API_PROFILE"], "consumer")
-        self.assertEqual(environment["AX_G_OCR_PROVIDER"], "${AX_G_OCR_PROVIDER:-none}")
+        self.assertEqual(environment["AX_G_OCR_PROVIDER"], "${AX_G_OCR_PROVIDER:-openai}")
         flattened = str(service)
         for secret in ("REDIS_PASSWORD", "AX_G_PATIENT_CONTEXT_REDIS_URL", "redis://"):
             self.assertNotIn(secret, flattened)

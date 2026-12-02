@@ -31,3 +31,5 @@ ax-g-ai-deploy-*.tar.gz.sha256
 
 # 커밋별 배포 압축 파일(scripts/build-commit-bundle.sh)
 dist
+# 공개 약·상병 원본(스냅샷 data/drug_info만 이미지에 넣는다)
+drug_info

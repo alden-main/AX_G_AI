@@ -3,8 +3,9 @@
 #   ./start-deployment.sh <모드> --consumer                            (모드에 맞는 파일을 고릅니다)
 # 경계: 이 서비스는 아래 consumer-* 네트워크에만 붙습니다. 임상 API(ax-g-ai)·Redis·Bridge와 같은 네트워크가 없으므로
 # 서로 접속할 수 없습니다. .env 전체(env_file)를 주지 않고 필요한 비밀값만 이름으로 넘깁니다(REDIS_PASSWORD 없음).
-# 처방전 OCR은 기본 꺼짐(none, 처방전 분석 503). AX_G_OCR_PROVIDER=ncp_clova는 처방전 이미지가 외부(NCP)로 나가므로
-# 개인정보·보안 승인 후에만 켭니다(AX_G_OCR_URL, AX_G_OCR_SECRET은 .env).
+# 처방전 OCR은 기본 OpenAI 비전 모델(AX_G_OCR_PROVIDER=openai, 키는 AX_G_OCR_SECRET 또는 OPENAI_API_KEY)입니다. 처방전 이미지가
+# 외부(OpenAI)로 나갑니다(예전 서비스와 같은 외부 OCR, 2026-12-01 결정). 키가 없으면 처방전 분석만 503이고 질의응답은 동작합니다.
+# 다른 엔진: ncp_clova(AX_G_OCR_URL, AX_G_OCR_SECRET 필수), none(끔).
 services:
   ax-g-consumer:
     image: ${AX_G_AI_IMAGE:-ax-g-ai:local}
@@ -16,7 +17,7 @@ services:
       - "${AX_G_CONSUMER_BIND:-127.0.0.1}:${AX_G_CONSUMER_PORT:-8510}:8100"
     environment:
       AX_G_API_PROFILE: consumer
-      # OpenAI 모드에서만 씁니다(자체 모델 모드는 OPENAI_* 값을 읽지 않습니다).
+      # OpenAI 모드의 답변 생성과 OpenAI OCR(자체 모델 모드 포함)에 씁니다.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       AI_REASONING_EFFORT: ${AI_REASONING_EFFORT-low}
       # 임상 API와 같은 말뭉치·DUR을 읽기만 합니다. 현재 말뭉치는 전부 의료진 미검수(draft)라 끄면 근거 인용이 비활성이 됩니다.
@@ -25,13 +26,17 @@ services:
       AX_G_EMBEDDING_URL: http://embedding:80
       AX_G_EMBEDDING_MODEL: ${AX_G_EMBEDDING_MODEL:-kure-v1}
       AX_G_DEPENDENCY_STARTUP_WAIT_SECONDS: ${AX_G_DEPENDENCY_STARTUP_WAIT_SECONDS:-120}
-      AX_G_OCR_PROVIDER: ${AX_G_OCR_PROVIDER:-none}
+      AX_G_OCR_PROVIDER: ${AX_G_OCR_PROVIDER:-openai}
+      AX_G_OCR_MODEL: ${AX_G_OCR_MODEL:-gpt-5-mini}
+      AX_G_DRUG_INFO_ENABLED: ${AX_G_DRUG_INFO_ENABLED:-true}
       AX_G_OCR_URL: ${AX_G_OCR_URL:-}
       AX_G_OCR_SECRET: ${AX_G_OCR_SECRET:-}
     depends_on:
       corpus-loader:
         condition: service_completed_successfully
       dur-loader:
+        condition: service_completed_successfully
+      drug-info-loader:
         condition: service_completed_successfully
     # 준비 상태(/ready): AI 설정이 없으면 unhealthy. OCR이 꺼져 있어도 질의응답은 되므로 healthy입니다.
     healthcheck:
@@ -46,6 +51,21 @@ services:
       - consumer-inference
       - consumer-data
     restart: unless-stopped
+
+  # 공개 약·상병 데이터 적재(1회 실행, D-33): 이미지의 /app/data/drug_info 스냅샷을 drug_info 스키마에 적재 → 활성 전환.
+  # 스냅샷이 없으면(원본을 아직 받지 않음) 건너뜁니다. 롤백: docker compose … run --rm drug-info-loader --activate <dataset_id>
+  # 새 데이터셋은 ax-g-consumer 재기동 때 반영됩니다.
+  drug-info-loader:
+    image: ${AX_G_AI_IMAGE:-ax-g-ai:local}
+    entrypoint: ["ax-g-ai-load-drug-info"]
+    environment:
+      AX_G_CORPUS_DATABASE_URL: postgresql://${CORPUS_DB_USER:-axg}:${CORPUS_DB_PASSWORD}@postgres:5432/${CORPUS_DB_NAME:-axg_corpus}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - consumer-data
+    restart: "no"
 
   # 임베딩 서버와 DB에 consumer 전용 네트워크를 더합니다(기존 네트워크는 그대로).
   embedding:

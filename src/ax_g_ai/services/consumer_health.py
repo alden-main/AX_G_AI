@@ -23,6 +23,7 @@ from ax_g_ai.services.answer_review import dur_notice
 from ax_g_ai.services.answer_stream import VerifiedStream, provider_failure
 from ax_g_ai.services.answer_verification import build_facts
 from ax_g_ai.services.clinical_evidence import EvidenceChunk, EvidenceRetriever, evidence_payload, search_evidence
+from ax_g_ai.services.drug_info import DrugInfo
 from ax_g_ai.services.ports import OpenAIRequest, ProviderClient, ReferenceLookup
 from ax_g_ai.services.prescription import PrescriptionAnalysis, dur_assessment, prescription_notice
 
@@ -35,7 +36,7 @@ class ConsumerHealthService:
 
     def __init__(
         self, provider: ProviderClient, reference_lookup: ReferenceLookup | None = None, *,
-        evidence_limit: int = 3, allow_general_knowledge: bool = False,
+        evidence_limit: int = 3, allow_general_knowledge: bool = False, drug_info: DrugInfo | None = None,
     ) -> None:
         """서비스를 만든다.
 
@@ -44,9 +45,11 @@ class ConsumerHealthService:
             reference_lookup: 출처 미확인 참조 DB(출처 표시 전용이면 ``None``). 처방전 분석(``analyze``)이 쓴다.
             evidence_limit: 답변 하나에 인용할 근거 문단 최대 개수.
             allow_general_knowledge: 근거 밖의 일반 건강 정보를 허용할지(``AX_G_ATTRIBUTED_SOURCES_ONLY``의 반대).
+            drug_info: 출처 있는 공개 약·상병 정보(D-34). 처방전 분석이 쓴다. 없으면 이름·성분만.
         """
         self._verified = VerifiedStream(provider)
         self.reference_lookup = reference_lookup
+        self.drug_info = drug_info
         self._evidence_limit = evidence_limit
         self._allow_general_knowledge = allow_general_knowledge
 

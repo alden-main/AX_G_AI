@@ -257,9 +257,13 @@ class RuntimeSettings(_EnvironmentSettings):
             뒤에 보낼 내용이 쌓이면 대기를 줄인다. 첫 조각은 기다리지 않는다.
         api_profile: 이 프로세스가 올릴 API(D-26). ``clinical``(기본)은 Bridge 전용 ``/internal/v1/...``, ``consumer``는 일반 사용자
             ``/v1/consumer/...``다. ``consumer``는 환자 문맥 저장소를 만들지 않으므로 ``patient_context_redis_url``을 함께 주면 기동을 거부한다.
-        ocr_provider: 처방전 OCR(``consumer``, D-30). ``none``(기본)이면 처방전 분석이 503이다. ``ncp_clova``는 이미지를 NCP로 보낸다(승인 대상).
-        ocr_url: NCP CLOVA OCR APIGW Invoke URL(``ncp_clova``일 때 필수).
-        ocr_secret: ``X-OCR-SECRET`` 값(``ncp_clova``일 때 필수). 값은 로그에 쓰지 않는다.
+        ocr_provider: 처방전 OCR(``consumer``, D-30). ``none``(코드 기본)이면 처방전 분석이 503이다. ``openai``는 OpenAI 비전 모델,
+            ``ncp_clova``는 NCP CLOVA OCR로 이미지를 보낸다(외부 전송, 배포 기본은 compose의 ``openai``).
+        ocr_url: ``ncp_clova``는 APIGW Invoke URL(필수), ``openai``는 OpenAI 호환 API 기준 주소(선택, 없으면 OpenAI).
+        ocr_secret: ``ncp_clova``는 ``X-OCR-SECRET``(필수), ``openai``는 API 키(없으면 ``OPENAI_API_KEY``). 값은 로그에 쓰지 않는다.
+        ocr_model: ``openai`` OCR 모델(기본 ``gpt-5-mini``, 이미지 입력을 받는 모델).
+        drug_info_enabled: ``consumer`` 처방전 분석에 공개 약·상병 데이터(PostgreSQL ``drug_info``, D-34)를 쓸지(기본 true).
+            DB나 활성 데이터셋이 없으면 경고 후 끈다. 출처 있는 데이터라 ``attributed_sources_only``와 관계없이 쓴다.
         ocr_timeout_seconds: OCR 요청 제한 시간(초, 기본 30). 재시도하지 않는다.
         ocr_max_image_bytes: 처방전 이미지 최대 크기(바이트, 기본 10MB).
     """
@@ -293,11 +297,13 @@ class RuntimeSettings(_EnvironmentSettings):
     stream_chunk_chars: int = Field(default=4, ge=0, le=64)
     stream_chunk_interval_ms: int = Field(default=25, ge=1, le=500)
     api_profile: Literal["clinical", "consumer"] = "clinical"
-    ocr_provider: Literal["none", "ncp_clova"] = "none"
+    ocr_provider: Literal["none", "openai", "ncp_clova"] = "none"
     ocr_url: HttpUrlText | None = None
     ocr_secret: SecretStr | None = None
+    ocr_model: str = Field(default="gpt-5-mini", min_length=1)
     ocr_timeout_seconds: PositiveFloat = 30
     ocr_max_image_bytes: int = Field(default=10 * 1024 * 1024, ge=1024, le=20 * 1024 * 1024)
+    drug_info_enabled: bool = True
 
     @model_validator(mode="after")
     def _profile_boundaries(self) -> RuntimeSettings:
@@ -322,6 +328,7 @@ class LoaderSettings(_EnvironmentSettings):
         evidence_corpus_dir: 적재할 말뭉치 폴더(``--corpus-dir``가 우선).
         corpus_source_commit: 릴리스에 기록할 말뭉치 빌드 커밋.
         dur_snapshot_dir: 적재할 DUR 스냅샷 폴더(``--snapshot-dir``가 우선).
+        drug_info_snapshot_dir: 적재할 공개 약·상병 스냅샷 폴더(``--snapshot-dir``가 우선, D-33).
     """
 
     model_config = SettingsConfigDict(env_prefix="AX_G_")
@@ -333,3 +340,4 @@ class LoaderSettings(_EnvironmentSettings):
     evidence_corpus_dir: Path = Path("text_data/corpus")
     corpus_source_commit: str | None = None
     dur_snapshot_dir: Path = Path("data/dur")
+    drug_info_snapshot_dir: Path = Path("data/drug_info")

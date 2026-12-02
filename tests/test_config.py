@@ -166,6 +166,14 @@ class ProfileSettingsTest(unittest.TestCase):
         with patch.dict(os.environ, {**environment, "AX_G_OCR_URL": "ftp://ocr"}, clear=True), self.assertRaises(ConfigurationError):
             RuntimeSettings.from_environment()
 
+    def test_openai_ocr_needs_no_url_and_defaults_the_model(self) -> None:
+        with patch.dict(os.environ, {"AX_G_OCR_PROVIDER": "openai"}, clear=True):
+            result = RuntimeSettings.from_environment()
+        self.assertEqual((result.ocr_provider, result.ocr_model, result.ocr_url), ("openai", "gpt-5-mini", None))
+        # 빈 값은 설정하지 않은 것으로 보고(compose의 ``${VAR:-}``) 기본 모델을 쓴다.
+        with patch.dict(os.environ, {"AX_G_OCR_PROVIDER": "openai", "AX_G_OCR_MODEL": ""}, clear=True):
+            self.assertEqual(RuntimeSettings.from_environment().ocr_model, "gpt-5-mini")
+
 
 class LoaderSettingsTest(unittest.TestCase):
     def test_defaults_and_shared_variable_names(self) -> None:

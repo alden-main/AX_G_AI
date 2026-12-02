@@ -15,6 +15,7 @@ from ax_g_ai.services.prescription import (
     extract_codes,
     prescription_notice,
 )
+from tests.services.test_drug_info import fixture_drug_info
 from tests.services.test_dur_check import REPO_SNAPSHOT, checker_from_snapshot, fixture_snapshot
 
 OCR_TEXT = """처방전 환자성명 홍길동 주민등록번호 900101-1234567 9001011234567
@@ -126,6 +127,57 @@ class RepositoryPrescriptionTest(unittest.TestCase):
         dur = checker_from_snapshot(REPO_SNAPSHOT)
         analysis = analyze(extract_codes("055102280 클로시드정 1 2 5"), dur)
         self.assertEqual([(m.code, m.ingredient_name) for m in analysis.medicines], [("055102280", "clarithromycin")])
+
+
+class DrugInfoAnalysisTest(unittest.TestCase):
+    """R-F39·R-F40: 공개 약 정보·상병명 연결, 출처, 데이터 요약."""
+
+    def setUp(self) -> None:
+        directory = fixture_snapshot()
+        self.addCleanup(shutil.rmtree, directory.parent)
+        self.dur = checker_from_snapshot(directory)
+
+    def test_public_drug_information_and_disease_names_are_attached_with_sources(self) -> None:
+        analysis = analyze(extract_codes(OCR_TEXT), self.dur, drug_info=fixture_drug_info(), age_years=30, sex="female", pregnant=True)
+        first, second = analysis.medicines
+        self.assertEqual((first.info_source, first.usage), ("mfds_easy_drug", "성인은 1회 1정, 1일 1회 복용합니다."))
+        self.assertEqual(first.interactions, "다른 혈압약과 함께 먹을 때 주의하십시오.")
+        self.assertEqual(second.precautions, "이 약을 먹기 전에 알레르기가 있으면 알리십시오.")
+        # DUR 제품명은 그대로(공개 정보는 설명만 붙인다). DUR에 없는 코드는 여전히 확인 못한 코드다.
+        self.assertEqual(first.source, "dur")
+        self.assertEqual(analysis.unmapped_codes, ["999999999"])
+        self.assertEqual([(d.code, d.name) for d in analysis.diseases], [("E119", "합병증을 동반하지 않은 2형 당뇨병"), ("I10", None)])
+        self.assertEqual([source["id"] for source in analysis.sources],
+                         ["KR-HIRA-DRUG-STANDARD-CODE", "KR-MFDS-EASY-DRUG", "KR-HIRA-DISEASE-MASTER"])
+        self.assertFalse(analysis.reference_data_used)
+
+        summary = analysis.summary
+        assert summary is not None
+        self.assertEqual([(item.code, item.purpose) for item in summary.items],
+                         [("111111111", "이 약은 고혈압에 사용합니다."), ("222222222", "이 약은 위염에 사용합니다.")])
+        self.assertEqual((summary.unmapped_count, summary.alert_count), (1, len(analysis.medication_alerts.alerts)))  # type: ignore[union-attr]
+        self.assertIn("병용금기", summary.alert_types)
+        self.assertEqual(len(summary.alert_types), len(set(summary.alert_types)))
+
+        notice = prescription_notice(analysis)
+        self.assertIn("— 이 약은 고혈압에 사용합니다.", notice)
+        self.assertIn("출처: 건강보험심사평가원 약가마스터", notice)
+        self.assertIn("E119 (합병증을 동반하지 않은 2형 당뇨병)", notice)
+
+    def test_without_public_data_the_result_keeps_the_previous_shape(self) -> None:
+        analysis = analyze(extract_codes(OCR_TEXT), self.dur)
+        self.assertTrue(all(medicine.info_source is None and medicine.usage is None for medicine in analysis.medicines))
+        self.assertEqual(analysis.sources, [])
+        assert analysis.summary is not None
+        self.assertTrue(all(item.purpose is None for item in analysis.summary.items))
+        self.assertNotIn("출처:", prescription_notice(analysis))
+        self.assertIn("• 약: 클래리정 (clarithromycin)\n", prescription_notice(analysis))
+
+    def test_public_data_wins_over_the_unattributed_reference_db(self) -> None:
+        references = ReferenceStub({"111111111": MedicineReference("참조명", "참조 효능", "참조 주의")}, {"I10": "본태성 고혈압"})
+        analysis = analyze(extract_codes(OCR_TEXT), self.dur, references, drug_info=fixture_drug_info())
+        self.assertEqual((analysis.medicines[0].efficacy[:9], analysis.medicines[0].info_source), ("이 약은 고혈압에", "mfds_easy_drug"))  # type: ignore[index]
+        self.assertEqual([d.name for d in analysis.diseases], ["합병증을 동반하지 않은 2형 당뇨병", "본태성 고혈압"])
 
 
 if __name__ == "__main__":

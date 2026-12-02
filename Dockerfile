@@ -10,6 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     AX_G_DUR_SNAPSHOT_DIR=/app/data/dur \
+    AX_G_DRUG_INFO_SNAPSHOT_DIR=/app/data/drug_info \
     AX_G_EVIDENCE_CORPUS_DIR=/app/text_data/corpus \
     PATH="/app/.venv/bin:$PATH"
 
@@ -34,6 +35,9 @@ COPY src ./src
 # API는 활성 데이터셋을 DB에서 읽는다(처방 병용·연령·임부금기, 노인주의 점검).
 COPY data/dur ./data/dur
 RUN python -c "import sys, json; m = json.load(open('data/dur/manifest.json')); sys.exit(0 if m['tables']['product']['count'] > 0 else 1)"
+# 공개 약·상병 스냅샷(ax-g-ai-build-drug-info 로 생성, D-33). 일반 사용자 프로필의 drug-info-loader가 drug_info 스키마에 적재한다.
+# 원본을 아직 받지 않았으면 빈 폴더(.gitkeep)이고, 적재기는 건너뛴다.
+COPY data/drug_info ./data/drug_info
 # Generated corpus (build_corpus.py output). The corpus-loader service loads it into PostgreSQL;
 # without a database the API searches these files directly.
 COPY text_data/corpus ./text_data/corpus

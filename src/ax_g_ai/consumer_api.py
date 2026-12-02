@@ -97,6 +97,8 @@ class ConsumerReadinessBody(BaseModel):
     ai_provider: Literal["configured", "not_configured"]
     ocr: Literal["configured", "not_configured"]
     corpus: ConsumerCorpusReadiness
+    # 공개 약·상병 데이터(D-34): 적재된 데이터셋 ID와 표별 행 수. 없으면 null(처방전 분석은 이름·성분만).
+    drug_info: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -208,7 +210,7 @@ def create_consumer_app(
         del text  # OCR 원문(이름·주민번호 등)은 코드 추출 뒤 쓰지 않는다
         recommender = snapshot.recommender
         analysis = analyze(
-            codes, recommender.dur if recommender is not None else None, service.reference_lookup,
+            codes, recommender.dur if recommender is not None else None, service.reference_lookup, drug_info=service.drug_info,
             age_years=body.age_years, sex=body.sex, pregnant=body.pregnant,
         )
         evidence = await run_in_threadpool(service.find_evidence, analysis.search_query(), snapshot.evidence)
@@ -270,4 +272,13 @@ async def _readiness(components: ConsumerComponents) -> ConsumerReadinessBody:
             backend=backend, database_reachable=database_reachable, release_id=snapshot.release_id,
             evidence_chunks=len(evidence) if isinstance(evidence, Sized) else 0, dur_dataset_id=snapshot.dur_dataset_id,
         ),
+        drug_info=_drug_info_readiness(components.service),
     )
+
+
+def _drug_info_readiness(service: ConsumerHealthService | None) -> dict[str, Any] | None:
+    """공개 약·상병 데이터 상태(데이터셋 ID·표별 행 수). 없으면 ``None``."""
+    drug_info = service.drug_info if service is not None else None
+    if drug_info is None:
+        return None
+    return {"dataset_id": drug_info.dataset_id, **drug_info.counts()}
