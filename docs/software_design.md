@@ -1,12 +1,12 @@
 # AX-G AI 소프트웨어 설계서
 
-> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(D-43). 요구사항(`R-*`)은 [requirements.md](requirements.md), 구현 Step(`P-*`)과 남은 작업은
+> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(D-43) + 챗봇 경로 정리 설계(D-44~D-47, 미착수). 요구사항(`R-*`)은 [requirements.md](requirements.md), 구현 Step(`P-*`)과 남은 작업은
 > [implementation_plan.md](implementation_plan.md)를 따른다. 모듈별 상세 표·환경 변수·데이터 흐름 다이어그램은
 > [current_architecture.md](current_architecture.md)에 있으므로 여기서는 설계 결정과 경계만 다룬다.
 > D-ID는 코드 주석이 참조하므로 바꾸지 않는다. 새 구현은 해당 D-*를 먼저 고친 뒤 코드를 바꾼다.
 
 **상태 표기**: `완료` = 코드·테스트에 반영됨. `완료 · 운영 확인 남음` = 코드는 끝났고 실데이터·실제 외부 호출·서버 측정이 남음(괄호의 `P-R*`).
-D-01~D-26, D-32, D-36~D-39, D-41~D-43이 현재 코드다. D-40(음성 전처리)은 보류, D-27~D-31·D-33~D-35(일반 사용자 기능)는 별도 프로젝트로 이관했다(D-43).
+D-01~D-26, D-32, D-36~D-39, D-41~D-43이 현재 코드다. D-44~D-47(챗봇 경로 정리)은 설계만 정했고 코드는 아직 바뀌지 않았다(`미착수`). 이 결정이 고치는 기존 D-*의 문장에는 `(D-4x 적용 후)`로 바뀔 내용을 함께 적었다. D-40(음성 전처리)은 보류, D-27~D-31·D-33~D-35(일반 사용자 기능)는 별도 프로젝트로 이관했다(D-43).
 
 ## 1. 적용한 설계 관점
 
@@ -94,12 +94,13 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 | 커밋별 배포 압축 파일 | D-25 | 완료 |
 | 공용 HTTP 경계·검증 답변 스트림 | D-26, D-32 | 완료 |
 | 일반 사용자 기능 | D-27~D-31, D-33~D-35 | 이관(별도 프로젝트, D-43) |
+| 챗봇 경로 정리(처방일 필드, 평가 결과 표현, 근거 검색 분리, 미사용 코드) | D-44~D-47 | 미착수(P-55~P-60) |
 | 의료진 음성 입력 | D-36~D-39, D-41, D-42 | 완료 · 운영 확인 남음(실제 엔진 호출·인식 품질 P-R16). D-40 전처리는 보류 |
 
 ### D-01. API 계층 (`api.py`)
 - 연결: R-F01, R-F05, R-F06, R-F11, R-F22, R-N01, R-N02, R-N10, R-N14
 - 상태: 완료
-- 책임: 요청 모델 검증(허용되지 않은 필드 거부), 도메인 예외 → 오류 코드 변환, SSE 직렬화, `X-Request-ID`, lifespan 자원 정리. 공통 미들웨어·오류 처리·SSE 전송은 `edge.py`(D-26)에 있고 `api.py`는 그 이름을 다시 내보낸다.
+- 책임: 요청 모델 검증(허용되지 않은 필드 거부), 도메인 예외 → 오류 코드 변환, SSE 직렬화, `X-Request-ID`, lifespan 자원 정리. 공통 미들웨어·오류 처리·SSE 전송은 `edge.py`(D-26)에 있고 `api.py`는 그 이름을 다시 내보낸다(D-47 적용 후: 다시 내보내지 않고 테스트도 `edge`에서 가져온다).
 - 답변 엔드포인트는 SSE `/stream`뿐이다(Bridge가 스트리밍만 쓴다). 준비 함수(`_prepare_context`, `_summary_call`, `_chat_call`, `_recommendation_call`)가 만든 `_Call`(Provider 인자 + `meta`)을 `_stream`으로 보낸다. `meta`는 값이 없는 필드를 뺀다. `meta.assessment` 구조는 [assessment_schema.md](assessment_schema.md).
 - 스트림: 첫 delta를 받은 뒤 HTTP 200을 확정한다. 그 전 실패는 JSON 오류, 이후 실패는 `error` 이벤트(`done` 없음). Provider 스트림은 별도 작업(`_pump`) 하나가 처음부터 끝까지 읽어 큐로 넘긴다(pydantic-ai·httpx 스트림이 잡은 anyio cancel scope를 다른 작업에서 닫으면 `RuntimeError`). 클라이언트가 끊으면 그 작업을 취소해 같은 작업 안에서 `aclose`한다. 전송 쪽(`events`)은 큐의 텍스트를 출력 속도 조절(D-24)로 나눠 보낸다.
 - 오류 코드(`errors.py`): `INVALID_REQUEST` 400, `PATIENT_MISMATCH` 403, `PATIENT_CONTEXT_NOT_READY` 404, `EMR_UNAVAILABLE`·`AI_PROVIDER_UNAVAILABLE` 502, `RECOMMENDATION_UNAVAILABLE` 503, `INTERNAL_ERROR` 500.
@@ -128,6 +129,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - 원문 EMR을 허용 목록 필드와 고정 단위로 정규화하고, 그 밖의 최상위 필드는 `additional_clinical_data`에 남기되 식별자 키를 재귀 제거한다. 식별자 키 목록은 `deidentified_snapshot.py`에만 정의한다.
 - 바깥 `patient_id`와 원문 환자 ID를 대조한다(`PatientMismatchError`). 스키마 오류는 `PatientContextUnavailableError`.
 - 저장된 문맥이 곧 Provider 입력이다. 질문·`reference_record`·`clinical_note`는 이 경계를 거치지 않으며 Bridge가 관리한다.
+- 처방 행의 처방일은 지금 EMR 필드 이름 그대로 남는다(`_extras`). D-44 적용 후에는 이 경계에서 `prescription_date` 한 필드로 맞춘다.
 
 ### D-04. 환자 문맥 저장소 (`services/patient_context_store.py`, `adapters/redis_context_store.py`)
 - 연결: R-F01, R-F02, R-F04, R-N04
@@ -135,6 +137,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - 인터페이스 `ContextStore`(async `get`·`put`·`discard`). 기본은 TTL·최대 개수 제한 메모리, 설정 시 Redis(asyncio, 키 = 환자 ID SHA-256, 같은 TTL).
 - 저장 값: 비식별 문맥 JSON, 규칙 입력(`rule_source`), 준비 당시 말뭉치 릴리스. 더 새 릴리스가 활성화되면 저장된 규칙 입력으로 사실을 다시 매핑한다.
 - 준비 시작 시 같은 환자의 문맥을 먼저 지운다(실패해도 복구하지 않음).
+- 저장 형식 판(`_FORMAT`, 지금 1)이 다른 문서는 읽지 않고 `PatientContextNotReadyError`(404)로 다시 준비를 요청한다. 문맥 데이터의 필드 계약이 바뀌면 판을 올린다(D-44에서 2).
 
 ### D-05. Provider 경계 (`services/ports.py`, `adapters/openai.py`, `adapters/provider.py`)
 - 연결: R-F21, R-F23, R-F31, R-F32, R-N01, R-N10, R-N13
@@ -158,7 +161,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
   2. 앞부분 점검(`answer_review.check_opening`): 질문 되풀이는 잘라 내고, 되풀이뿐·JSON이면 첫 조각 전에 한 번 다시 요청, 두 번 모두 쓸 수 없으면 고정 안내(`fallback_answer`, 200). 버린 스트림은 `aclose`.
   3. Provider `stream`.
 - 채팅·추천 끝에는 DUR 점검 블록(D-20)을, 요약 끝에는 기록 블록(D-23)을 붙인다. DUR만 묻는 질문은 `_server_answer`가 블록을 먼저 보내고, `capable`은 `_dur_commentary`(작업 `dur_commentary_stream`, 실패 시 경고 로그만)로 해설을 잇는다.
-- 모델 프로필(`AX_G_MODEL_PROFILE`): DUR 규칙 문구만 다르다(`compact`: 본문 판단 금지 / `capable`: DUR 사유·근거 범위 설명과 근거를 붙인 검토 선택지 허용). 프롬프트 판(`prompt_version`)에 `-en`·`-capable`을 붙인다.
+- 모델 프로필(`AX_G_MODEL_PROFILE`): DUR 규칙 문구만 다르다(`compact`: 본문 판단 금지 / `capable`: DUR 사유·근거 범위 설명과 근거를 붙인 검토 선택지 허용). 프롬프트 판(`prompt_version`)에 `-en`·`-capable`을 붙인다(D-19 변경 적용 후: `-capable`만).
 - 메모 소견 추출은 규칙 어휘를 enum으로 둔 동적 모델(`finding_extraction_output`)로 받는다. `ProviderOutputError`이면 소견 없이 진행하고(`findings_used`로 드러남), 전송 실패는 `AI_PROVIDER_UNAVAILABLE`.
 - 요청마다 `operation`과 `prompt_version`(`prompts/clinical.py`의 SHA-256 앞 12자리)을 추적 span에 남긴다. 프롬프트 순서는 고정 지시 → 환자 EMR → 요청별 참조·근거·규칙·형식·질문(같은 환자 후속 질문의 prefix cache 재사용).
 
@@ -170,6 +173,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - 추천 의도(`asks_for_recommendation`), 진단·검사 의도(`asks_for_clinical_rules`), DUR만 묻는 질문(`asks_only_for_dur`), 임신 진술은 정규식으로 판정한다. 묻는 표현("임신 여부 확인")은 판정하지 않는다.
 - 채팅의 규칙 결과는 의도별로 싣는다(R-F28): 진단·검사 질문은 규칙 항목 전체와 근거 문단, 약·처방·임신·용량 질문은 `_medication_view`(DUR·용량만), 그 밖은 `check_medications`(현재 처방 DUR 경고만). DUR만 묻는 질문은 근거를 검색하지 않는다.
 - 소견 추출과 근거 검색은 서로 의존하지 않으므로 동시에 실행한다.
+- 지금은 근거 검색(`find_evidence`)과 소견 추출 때문에 `ClinicalChatService`를 받고, 평가 결과를 dict로 바꿔 `Grounding`에 담는다. D-45·D-46 적용 후에는 채팅 서비스를 import하지 않고, `Grounding`이 타입 있는 평가 결과를 담는다.
 
 ### D-08. 근거 인용과 검색 (`services/clinical_evidence.py`, `corpus/gate.py`, `corpus_store/retriever.py`, `corpus_store/embedding.py`)
 - 연결: R-F07, R-F08, R-F09, R-N07, R-N09
@@ -177,7 +181,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - 인용 게이트는 Python `is_citable` 하나와 DB `citable_evidence` 뷰 하나뿐이며 같은 규칙이다. 미검수 포함 여부만 설정 인자다.
 - 출처 표시 전용(`AX_G_ATTRIBUTED_SOURCES_ONLY`)이면 라이선스·제목 없는 출처의 항목을 뺀다. 출처는 국내 > 미국 > 유럽 > 그 밖 순으로 정렬하고, 국내 기준이 대체한 국외 근거는 `priority: reference`.
 - PostgreSQL 검색: 릴리스의 인용 가능 문단을 메모리 BM25 색인에 올리고, 질문 벡터(TEI, KURE-v1, 1024차원)로 pgvector HNSW 검색, 각 상위 30건을 RRF로 합산 + 개념 가산. 어휘 점수 또는 유사도 하한(`AX_G_EVIDENCE_SIMILARITY_FLOOR`, 기본 0.6)을 넘어야 인용한다.
-- `search_evidence(retriever, question, limit)`로 근거를 찾는다(검색 실패는 경고 로그 후 빈 결과). `evidence_payload`(번호 붙은 근거)도 이 모듈에 있다.
+- `search_evidence(retriever, question, limit)`로 근거를 찾는다(검색 실패는 경고 로그 후 빈 결과). `evidence_payload`(번호 붙은 근거)도 이 모듈에 있다. 지금은 `ClinicalChatService.find_evidence`가 개수 한도만 붙여 대신 부른다. D-46 적용 후에는 `clinical_grounding`이 직접 부른다.
 - 응답에는 경고 문구를 넣지 않는다. `review_status`는 데이터로만 둔다.
 
 ### D-09. 말뭉치 스냅샷과 라이브 교체 (`services/corpus_snapshot.py`, `corpus_store/live.py`)
@@ -269,7 +273,11 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 ### D-19. 프롬프트 데이터 계층 (`prompts/data_labels.py`, `prompts/clinical.py`)
 - 연결: R-F23, R-F24
 - 상태: 완료
-- `prompt_data(value, labels)`: `korean`(기본)은 키·상태값을 한국어 이름으로(`korean_view`), `english`는 원래 키로 둔다. 둘 다 내부 식별자(`_DROP`)를 뺀다. API 응답 키는 바꾸지 않는다.
+- 현재: `prompt_data(value, labels)`에서 `korean`(기본)은 키·상태값을 한국어 이름으로(`korean_view`), `english`는 원래 키로 둔다. 둘 다 내부 식별자(`_DROP`)를 뺀다. API 응답 키는 바꾸지 않는다.
+- 변경(2026-12-03 결정, 미착수 P-57): 영문 표기를 지우고 한국어 표기만 둔다. 비교 실험에서 품질 차이가 표본 오차 수준이었다(R-F24).
+  - 지우는 것: `PromptLabels`, `prompt_data`의 `labels` 인자와 `_without_internal`, 규칙 문구의 영문 키 대응표 `RULE_KEYS`, `_CLINICAL_TERMS_RULE_ENGLISH`, `prompt_texts`·`compose_*`·`ClinicalChatService`의 `labels`/`prompt_labels` 인자, 프롬프트 판의 `-en`, `RuntimeSettings.prompt_data_labels`와 `runtime.py` 전달, `compose.yaml`의 `AX_G_PROMPT_DATA_LABELS`, [linux_docker_build.md](linux_docker_build.md)의 설명.
+  - `render_rule(template)`은 표시자 이름이 `KEY_NAMES`·`VALUE_NAMES`의 한국어 이름에 있는지만 확인하고 따옴표로 감싼다(모르는 표시자는 지금처럼 `KeyError`).
+  - 남은 환경 변수: 설정은 선언한 필드만 환경에서 읽으므로 `AX_G_PROMPT_DATA_LABELS`가 남아 있어도 무시되고 정상 기동한다(테스트로 고정). `api_profile`(D-43)처럼 fail-closed로 막지 않는 이유는 어느 값이든 결과가 안전한 기본(한국어)이기 때문이다.
 - 규칙 문구는 `⟪이름⟫` 표시자로 쓰고 `render_rule`이 표기 방식에 맞게 바꾼다(모르는 표시자는 `KeyError`). 규칙 문구에는 환자처럼 보이는 예시 수치를 두지 않는다(○○ 자리표시).
 - `_prompt_summary`: 처방일 없는 처방을 `undated_prescriptions` 묶음으로 옮기고, 측정 시점 없는 혈당에 `timing_type: 기록 없음`을 넣는다. 저장 문맥은 바꾸지 않는다.
 
@@ -322,7 +330,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 ### D-26. 공용 HTTP 경계 (`edge.py`)
 - 연결: R-N14, R-N21
 - 상태: 완료(일반 사용자 프로필 부분은 D-43에서 제거)
-- `edge.py`: 요청 ID·실패 로그 미들웨어, 검증 오류 → `400 INVALID_REQUEST`(입력 없이 위치·유형만 로그), 도메인 예외 처리기, `/health`, `_stream`·`_pump`·`_paced`·`StreamPacing`·`_sse`·`ErrorBody`. `api.py`가 이 이름을 다시 내보낸다.
+- `edge.py`: 요청 ID·실패 로그 미들웨어, 검증 오류 → `400 INVALID_REQUEST`(입력 없이 위치·유형만 로그), 도메인 예외 처리기, `/health`, `_stream`·`_pump`·`_paced`·`StreamPacing`·`_sse`·`ErrorBody`. `api.py`가 이 이름을 다시 내보낸다(D-47 적용 후: `ErrorBody`·`StreamPacing`처럼 라우트와 조립에 실제로 쓰는 이름만 import한다).
 - `RuntimeSettings.api_profile: Literal["clinical"]`(기본 `clinical`). 다른 값은 설정 오류라 fail-closed 앱이 뜬다(D-43).
 
 ### D-27~D-31. 일반 사용자 API·건강 질의응답·처방전 분석·OCR 경계·배포 구성
@@ -333,6 +341,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - 상태: 완료
 - 문장 검증·앞부분 점검·Provider 실패 분류·거절/대체 로그를 Provider만 받는 `VerifiedStream(provider)`와 모듈 함수(`provider_failure`)로 둔다. `ClinicalChatService`는 같은 이름의 메서드에서 위임만 한다(로그 문구·재요청·안내 정책 불변).
 - 일반 사용자 답변과 함께 쓰려고 분리했지만, 이관 후에도 임상 채팅이 쓰므로 그대로 둔다(D-43). 다시 합치는 것은 이득 없는 구조 변경이다.
+- 앞부분 점검만 하는 `checked`는 이제 `stream` 안에서만 쓰므로 D-47에서 내부 메서드(`_checked`)로 바꾼다.
 
 ### D-33~D-35. 공개 약·상병 데이터 저장·사용, 처방전 요약
 - 상태: 이관(2026-12-03, 별도 프로젝트). PostgreSQL `drug_info` 스키마는 DB에 남아 있고 이 저장소 코드는 읽지도 쓰지도 않는다(D-43).
@@ -418,6 +427,57 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - `AX_G_API_PROFILE`: 필드를 지우면 예전 `consumer` 배포 파일이 새 이미지를 띄울 때 임상 API가 일반 사용자 포트로 열린다. 그래서 `Literal["clinical"]`로 남겨 다른 값이면 fail-closed로 뜨게 한다.
 - 데이터: PostgreSQL `drug_info` 스키마는 지우지 않는다. 코드에서 적재기를 빼면 새로 쓰는 쪽이 없을 뿐 DB는 그대로다. 삭제는 새 프로젝트가 넘겨받은 뒤 승인을 받아 한다(One-way).
 - 롤백: 커밋을 되돌린다(Two-way). DB·운영 컨테이너는 바꾸지 않았다.
+
+### D-44. 처방일 단일 필드 (`adapters/main_bridge.py`, `services/patient_context_store.py`, `prompts/clinical.py`, `services/answer_verification.py`, `services/answer_review.py`)
+- 연결: R-N22
+- 상태: 미착수(P-60)
+- 문제: EMR 변환(`_prescriptions`)이 처방일을 원본 필드 이름 그대로 남겨서, 읽는 세 곳이 같은 이름 목록 6개를 각자 두고 각자 "처방일이 있는가"를 판단한다(`prompts/clinical.py`의 `_PRESCRIPTION_DATE_KEYS`·`mark_undated_prescriptions`, `answer_verification.py`의 `_DATE_KEYS`·`build_facts`, `answer_review.py`의 `_DATE_KEYS`·`_prescription`). 한 곳만 고치면 프롬프트·문장 검증·기록 블록이 같은 처방을 서로 다르게 본다.
+- 결정:
+  - `RawEmrPayloadMapper._prescriptions`가 원본 필드 `prescriptionDate`·`prescription_date`·`startDate`·`start_date`·`orderDate`·`order_date` 중 이 순서로 처음 비어 있지 않은 값을 `prescription_date`에 넣는다. 값은 바꾸지 않는다(지금처럼 `deidentify`만 거친다). 옮긴 원본 필드는 `_extras`에서 뺀다. 고르지 않은 나머지 날짜 필드는 지금처럼 `_extras`로 남는다.
+  - 처방일 원본 이름 목록은 `main_bridge.py`에만 둔다. 세 읽는 곳은 `row.get("prescription_date")`만 본다(`med_name` 같은 다른 출력 필드와 같은 방식이며 상수를 따로 두지 않는다). 판단 규칙도 같다: 값이 `None`·빈 문자열이 아니면 처방일 있음.
+  - `patient_context_store._FORMAT`을 2로 올린다. 예전 문서는 Redis·메모리 모두 읽지 않고 404로 다시 준비를 요청한다(D-04의 기존 경로). 예전 문맥을 새 규칙으로 읽으면 처방일이 있는 처방을 "처방일 기록 없음"으로 보여 주기 때문이다. 판을 올리지 않고 읽는 쪽에서 예전 이름을 계속 받는 방법은 중복을 그대로 남기므로 택하지 않는다.
+- 영향: `prescriptionDate`·`prescription_date` 입력의 Provider 입력은 같다(`KEY_NAMES`에서 둘 다 `처방일`). `startDate`·`orderDate` 등은 지금 영문 이름 그대로 프롬프트에 나가는데, 이후 `처방일`로 나간다. 프롬프트 판이 바뀌므로 배포 전 서버 출시 게이트(D-22)를 한 번 돌린다.
+- 롤백: 커밋 되돌리기(Two-way). 되돌린 코드도 판 2 문서를 읽지 못해 한 번 더 404 → 다시 준비가 일어난다.
+
+### D-45. 평가 결과·근거의 표현 단일화 (`services/clinical_grounding.py`, `services/clinical_chat.py`, `api.py`, `services/answer_review.py`, `services/clinical_recommendation/model.py`)
+- 연결: R-N23
+- 상태: 미착수(P-59)
+- 문제(현재 흐름): 규칙 평가 결과가 요청 하나에서 여러 번 형태를 바꾼다.
+  1. `Assessment`(dataclass) → `AssessmentPayload`(pydantic) → `as_dict()`로 JSON dict.
+  2. 채팅은 그 dict를 고친다(`_renumber`, `_medication_view`의 `pop`), 또는 `{"medication_alerts": ….model_dump()}`를 새로 만든다.
+  3. 그 dict를 SSE `meta`, `prompt_view` → `korean_view` → JSON 문자열, `dur_notice`(문자열 키로 읽음), `build_facts`(`json.dumps`)가 각각 쓴다.
+  4. 근거도 `evidence_payload(evidence)`를 채팅 한 요청에 세 번(SSE `meta`, 프롬프트, 문장 검증) 만든다.
+  타입 검사는 1단계 이후 아무것도 보호하지 못한다. 응답 모델의 필드 이름을 바꾸면 `dur_notice`가 오류 없이 `None`을 돌려줘 DUR 블록이 빠질 수 있다.
+- 결정:
+  - `Grounding.assessment`는 `AssessmentPayload | None`(타입 있는 모델)이다. 채팅의 의도별 보기(`_renumber`, `_medication_view`, 현재 처방 DUR만)는 dict를 고치는 대신 새 `AssessmentPayload`를 만든다.
+  - `Grounding`이 JSON 형태를 요청마다 한 번만 만든다: `assessment_json`(`model_dump(mode="json")`)과 `evidence_json`(`evidence_payload`). SSE `meta`, 프롬프트(`prompt_view`의 입력), 문장 검증(`build_facts`)이 이 값을 함께 쓴다.
+  - `ClinicalChatService.stream_prepared_snapshot`·`stream_recommendation`은 `evidence`·`assessment`를 따로 받지 않고 `grounding: Grounding`을 받는다. `_dur_commentary`도 같다. `Grounding`은 `clinical_grounding.py`에 두고 `clinical_chat.py`가 import한다(D-46 이후 반대 방향 import가 없어 순환이 생기지 않는다).
+  - `dur_notice(alerts: MedicationAlerts | None, *, prescribed)`는 모델 속성을 읽는다. 기록 블록(`record_notice`)은 EMR 문맥(dict)을 읽으므로 바꾸지 않는다.
+  - `Assessment.as_dict`는 호출하는 곳이 없어지면 지운다.
+- 바꾸지 않는 것: SSE `meta.assessment`·`meta.evidence` JSON([assessment_schema.md](assessment_schema.md)), Provider 요청 본문, DUR 블록 텍스트. 기준 출력 테스트(P-55)가 같음을 확인한다. EMR 문맥(`PreparedRawEmrContext.data`)은 Redis에 JSON으로 저장되는 데이터라 이번 범위에서 모델로 바꾸지 않는다.
+- 중단 조건: 의도별 보기를 모델로 만들 때 지금과 같은 JSON(특히 `_medication_view`가 용량 항목에서 `evidence_refs` 키 자체를 빼는 것)을 낼 수 없으면, 그 보기만 지금 방식(JSON에서 고치기)으로 두고 이유를 이 절에 적는다. 응답 JSON을 바꿔 맞추지 않는다.
+- 롤백: 커밋 되돌리기(Two-way). 저장 형식·외부 계약 변경 없음.
+
+### D-46. 근거 검색을 채팅 서비스에서 분리 (`services/clinical_grounding.py`, `services/clinical_chat.py`, `api.py`, `runtime.py`)
+- 연결: R-N23
+- 상태: 미착수(P-58)
+- 문제: `clinical_grounding`은 근거를 찾으려고 `ClinicalChatService.find_evidence`를 부르는데, 이 메서드는 `search_evidence`에 개수 한도만 붙인다. 소견 추출(`extract_findings`)도 서비스 객체째 받는다. 그래서 근거 준비 모듈이 채팅 서비스 전체에 의존하고, 테스트 가짜 서비스도 `find_evidence`·`answers_dur_only_itself`를 흉내 낸다.
+- 결정:
+  - `chat_grounding(question, context, snapshot, *, evidence_limit)`과 `recommendation_grounding(context, snapshot, *, evidence_limit, extract_findings, …)`로 바꾼다. 검색은 `search_evidence(snapshot.evidence, query, evidence_limit)`를 직접 부른다. `extract_findings`는 `ClinicalChatService.extract_findings`와 같은 서명의 비동기 함수다(라우트가 `service.extract_findings`를 넘긴다).
+  - 개수 한도(`AX_G_EVIDENCE_MAX_CHUNKS`)는 `runtime.py`가 `AppComponents.evidence_limit`에 넣고 라우트가 넘긴다. `ClinicalChatService`에서 `evidence_limit` 인자와 `find_evidence`를 지운다.
+  - `clinical_grounding`은 `clinical_chat`을 import하지 않는다(`tests/test_architecture.py`에 규칙 추가).
+- 롤백: 커밋 되돌리기(Two-way).
+
+### D-47. 미사용 코드와 재수출 정리 (`services/clinical_chat.py`, `services/answer_stream.py`, `api.py`, `services/clinical_grounding.py`)
+- 연결: R-N23
+- 상태: 미착수(P-56)
+- 지우는 것(일반 사용자 기능 제거 D-43 뒤에 남은 것):
+  - `ClinicalChatService._stream_checked`: 호출하는 곳이 없다.
+  - `ClinicalChatService.answers_dur_only_itself`: 항상 `True`다. 이 값으로 갈리는 분기(`clinical_grounding.chat_grounding`의 DUR만 묻는 질문 검색 생략, `stream_prepared_snapshot`의 서버 답변)는 조건 없이 지금 동작으로 둔다. `chat_grounding` 설명의 "compact 프로필은"도 두 프로필 모두로 고친다(R-F25와 같은 내용).
+  - `api.py`의 `StreamPacing`·`_paced` 재수출과 `__all__`의 해당 이름. 이 경로를 쓰는 `tests/test_api.py`는 `ax_g_ai.edge`에서 가져온다.
+- 바꾸는 것: `VerifiedStream.checked` → `_checked`(같은 클래스의 `stream`만 쓴다).
+- 바꾸지 않는 것: 로그 이름·문구(R-N11), 재요청·안내 정책.
+- 롤백: 커밋 되돌리기(Two-way).
 
 ## 4. 주요 흐름
 
@@ -554,6 +614,8 @@ DUR CSV        → ax-g-ai-build-dur         → data/dur                 → ax
 | R-N19 | D-36, D-37, D-41, D-42 |
 | R-N20 | D-17, D-37 |
 | R-N21 | D-02, D-17, D-26, D-43 |
+| R-N22 | D-03, D-04, D-44 |
+| R-N23 | D-07, D-32, D-45, D-46, D-47 |
 
 ## 8. 가정, 확인 필요, 승인 지점
 
@@ -562,4 +624,5 @@ DUR CSV        → ax-g-ai-build-dur         → data/dur                 → ax
 - 가정(음성): Bridge가 녹음·전사문 확인·수정을 맡는다(D-37). 로컬 Whisper 서버가 OpenAI 전사 API 형식을 낸다(D-36). 문맥 힌트 200자, 크기 10MB 기본값(D-36, D-39).
 - 확인 필요(음성): multipart 요구 여부(D-37), GPU 서버의 Whisper 서버 종류·모델·`webm` 지원(D-40, D-41), STT 평가셋·합격 기준(P-R16).
 - 결정(음성, 2026-12-03): OpenAI 음성 전송은 선택 기능으로 구현 우선(켜면 One-way, 끄기는 Two-way), 전사문 비식별화는 음성 경로만(D-42), 전처리 보류(D-40), 로컬 Whisper는 별도 GPU 서버(D-41).
+- 확인 필요(챗봇 경로 정리): Bridge가 `404 PATIENT_CONTEXT_NOT_READY`에 환자 준비를 자동으로 다시 하는지(D-44 배포 직후 준비된 환자 전원이 한 번 받는다). 평가 결과 표현 단일화가 지금과 같은 JSON을 낼 수 있는지는 구현 첫 단계(기준 출력 테스트)로 확인한다(D-45).
 - 승인 지점: STT 비용(D-41), 출시 게이트 기준 완화(D-22), 실제 PHI의 외부 Provider 전송(D-05, One-way), 운영 전환 시 API 인증·감사·Redis TLS(D-01, D-04), 스키마 마이그레이션 추가(D-13, One-way — 백업 후 적용), SGLang 사용자 처리기 옵션(D-18), `drug_info` 스키마 삭제(D-43, One-way — 새 프로젝트 이관 확인 후).

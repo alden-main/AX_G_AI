@@ -1,6 +1,6 @@
 # AX-G AI 구현 계획서
 
-> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(P-54). 요구사항(`R-*`)은 [requirements.md](requirements.md), 설계 결정(`D-*`)은 [software_design.md](software_design.md)를 따른다.
+> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(P-54) + 챗봇 경로 정리 계획(P-55~P-60, 미착수). 요구사항(`R-*`)은 [requirements.md](requirements.md), 설계 결정(`D-*`)은 [software_design.md](software_design.md)를 따른다.
 > 2절은 구현이 끝난 Step(`P-01`~`P-32`, 이관한 `P-33`~`P-46`)을 의존성 순서로 정리한 것이고(완료일은 git 이력·작업 기록 기준), 3절은 남은 작업(`P-R*`)이다.
 > P-ID는 코드 주석이 참조하므로 바꾸지 않는다.
 >
@@ -16,6 +16,7 @@
 | **이관(별도 프로젝트)** | P-33~P-46(일반 사용자 프로필·처방전 OCR·공개 약 정보), P-R15 — 2.4절 |
 | **진행 중** | P-R14(추천 지연 실험 — 1·2단계 완료, 3단계 부분), P-R13(속도 개선 후보 — 사고 길이 상한은 P-30으로 구현) |
 | **미착수(외부 입력 대기)** | P-R02 약사 검토, P-R03 공고 원문, P-R04 원본 파일, P-R05 의료진 검수, P-R06 병원 코드표, P-R08 평가 기준, P-R11 Bridge 공유, P-R12 OpenAI 키·비용, P-R16 STT 평가셋 |
+| **미착수(바로 진행 가능)** | P-55~P-60 챗봇 경로 정리(3.6절, 2026-12-03 결정) |
 | **보류** | P-52 음성 전처리(3.4절, 재개 조건은 D-40) |
 
 검증 현황(2026-12-03, 일반 사용자 기능 제거 후): `pytest` 374 통과·22 건너뜀(Redis·DB 없음), `ruff check src tests benchmarks` 오류 0, `mypy` 오류 0(65개 파일), `docker compose -f compose.yaml config` 통과. 테스트 수가 줄어든 것은 지운 일반 사용자 테스트 때문이다.
@@ -172,6 +173,7 @@
 - 완료 조건: 표시자·내부 식별자 없음, 처방일·측정 시점 빈칸 명시, 저장 문맥 불변
 - 검증: `uv run pytest tests/test_prompt_data_labels.py tests/services/test_clinical_chat.py`
 - 완료: 2026-11-26
+- 이후 변경: 영문 키 표기 옵션은 P-57에서 제거한다(2026-12-03 결정)
 
 #### P-17. DUR 표시 결정화와 의도별 규칙 결과 — 완료
 - 연결: R-F25, R-F28 / D-07, D-20
@@ -481,6 +483,61 @@ P-54로 제거했다. Step 기록과 코드는 커밋 `959233b`에 있다. 그�
 - 검증: 5절 명령, `grep -rnE "consumer|drug_info|ocr" src tests scripts compose*.yaml Dockerfile pyproject.toml`
 - 위험/승인/가역성: 코드만 지운다(Two-way, 커밋 되돌리기). PostgreSQL `drug_info` 스키마 삭제와 운영 중인 `ax-g-consumer` 중지는 새 프로젝트 이관 확인 후 승인을 받아 따로 한다(One-way)
 
+### 3.6 챗봇 경로 정리 — 미착수 (P-55~P-60)
+
+2026-12-03 구조 검토 결과를 반영한다(사용자 결정 2026-12-03). P-60을 빼면 API 응답·Provider 입력·서버 블록이 바뀌지 않는 정리다. 그래서 먼저 지금 출력을 테스트로 고정하고(P-55), 이후 Step마다 그 테스트가 그대로 통과해야 한다. 순서: P-55 → P-56·P-57(서로 독립) → P-58 → P-59, P-60은 P-55·P-57 뒤.
+
+#### P-55. 기준 출력 테스트 — 미착수
+- 연결: R-N22, R-N23 / D-44, D-45
+- 작업 및 변경 파일: 새 테스트(예상 경로 `tests/test_chat_path_golden.py`). 구성은 `tests/test_clinical_recommendation_api.py`(합성 EMR, `tests/services/test_clinical_recommendation.py`의 규칙, 대본 Provider)를 재사용하고 DUR 경고가 나오는 처방을 더한다.
+  - 사례: 채팅 질문 4종(진단·검사 질문 → 규칙 항목 전체, 약 질문 → DUR·용량만, 그 밖의 질문 → 현재 처방 DUR만, DUR만 묻는 질문 → 서버 답변), 추천 1건, 환자 준비 요약 1건, 처방일 필드가 `prescriptionDate`인 처방과 없는 처방.
+  - 고정하는 값: SSE `meta` 전체, Provider가 받은 요청의 `instructions`와 `input`(작업 이름별), 이어 붙인 스트림 텍스트(DUR 블록·기록 블록 포함). `prompt_version`은 파일 해시라 비교하지 않는다.
+  - 기대값은 지금 코드로 만들어 테스트 파일 옆 JSON(예상 경로 `tests/fixtures/chat_path_golden.json`)에 저장한다. 다시 만드는 명령을 두되, 기대값을 바꾸는 커밋에는 바뀐 이유를 적는다.
+- 선행 의존성: 없음
+- 완료 조건: 지금 코드에서 통과, 기대값 파일이 사례마다 위 세 값을 담음
+- 검증: `uv run pytest tests/test_chat_path_golden.py`
+- 위험/승인/가역성: 테스트 추가만(Two-way)
+
+#### P-56. 미사용 코드와 재수출 정리 — 미착수
+- 연결: R-N23 / D-47, D-32
+- 작업 및 변경 파일: `services/clinical_chat.py`(`_stream_checked`, `answers_dur_only_itself`와 그 분기 조건), `services/clinical_grounding.py`(같은 조건과 설명), `services/answer_stream.py`(`checked` → `_checked`), `api.py`(`StreamPacing`·`_paced` 재수출, `__all__`), 테스트(`tests/test_api.py`의 import와 가짜 서비스의 `answers_dur_only_itself`, `tests/services/test_clinical_grounding.py`의 가짜 서비스)
+- 선행 의존성: P-55
+- 완료 조건: 지운 이름이 `src`·`tests`에 없음(`grep -rn "_stream_checked\|answers_dur_only_itself\|_paced\b" src tests`에서 `edge.py`·`tests/test_api.py`의 `edge` import만 남음), 기준 출력 테스트 그대로 통과
+- 검증: `uv run pytest`, `uv run mypy`, `uv run ruff check src tests benchmarks`
+- 위험/승인/가역성: 동작 변경 없음(Two-way)
+
+#### P-57. 영문 키 프롬프트 옵션 제거 — 미착수
+- 연결: R-F24 / D-19, D-06
+- 작업 및 변경 파일: `prompts/data_labels.py`(`PromptLabels`, `prompt_data`의 `labels`, `_without_internal`, `RULE_KEYS` → 한국어 이름 확인), `prompts/clinical.py`(`_CLINICAL_TERMS_RULE_ENGLISH`, `labels` 인자, `prompt_texts`), `services/clinical_chat.py`(`prompt_labels`, 판 `-en`), `config.py`(`prompt_data_labels`), `runtime.py`, `compose.yaml`(`AX_G_PROMPT_DATA_LABELS` 줄), `docs/linux_docker_build.md`(프롬프트 데이터 표기 문단), `docs/current_architecture.md`(해당 설정이 있으면), 테스트(`tests/test_prompt_data_labels.py`의 영문 사례 → "남은 환경 변수는 무시" 사례로 바꿈, 그 밖의 `labels="english"` 사용처)
+- 선행 의존성: P-55
+- 완료 조건: `grep -rn "english\|PROMPT_DATA_LABELS\|PromptLabels" src compose*.yaml`이 비어 있음, `AX_G_PROMPT_DATA_LABELS=english`가 설정된 환경에서 정상 기동하고 프롬프트가 한국어, 기준 출력 테스트 그대로 통과
+- 검증: `uv run pytest tests/test_prompt_data_labels.py tests/test_chat_path_golden.py tests/test_config.py`, 전체 `uv run pytest`, `uv run mypy`, `docker compose -f compose.yaml config --quiet`
+- 위험/승인/가역성: 한국어 프롬프트 본문은 같고 프롬프트 판(파일 해시)만 바뀐다. 영문 비교 실험을 다시 하려면 커밋을 되돌린다(Two-way)
+
+#### P-58. 근거 검색을 채팅 서비스에서 분리 — 미착수
+- 연결: R-N23 / D-46, D-07, D-08
+- 작업 및 변경 파일: `services/clinical_grounding.py`(`chat_grounding`·`recommendation_grounding` 서명, `search_evidence` 직접 호출, `ClinicalChatService` import 제거), `services/clinical_chat.py`(`evidence_limit`, `find_evidence` 제거), `api.py`(`AppComponents.evidence_limit`, 라우트에서 한도와 `service.extract_findings` 전달), `runtime.py`(`evidence_max_chunks`를 `create_app`에 전달), `tests/test_architecture.py`(`clinical_grounding` → `clinical_chat` import 금지 규칙), 테스트(`tests/services/test_clinical_grounding.py`, `tests/test_api.py`, `tests/test_corpus_snapshot.py`, `tests/services/test_clinical_evidence.py`의 `find_evidence` 사용처)
+- 선행 의존성: P-56
+- 완료 조건: 위 구조 규칙 테스트 통과, 근거 개수 한도가 설정값대로 적용(기존 설정 테스트), 기준 출력 테스트 그대로 통과
+- 검증: `uv run pytest`, `uv run mypy`
+- 위험/승인/가역성: 동작 변경 없음(Two-way)
+
+#### P-59. 평가 결과·근거 표현 단일화 — 미착수
+- 연결: R-N23 / D-45, D-20, D-32
+- 작업 및 변경 파일: `services/clinical_grounding.py`(`Grounding.assessment: AssessmentPayload | None`, `assessment_json`·`evidence_json`, `_renumber`·`_medication_view`·현재 처방 DUR 보기를 모델로), `services/clinical_chat.py`(`stream_prepared_snapshot`·`stream_recommendation`·`_dur_commentary`가 `grounding`을 받음), `api.py`(`_chat_call`·`_recommendation_call`의 `meta`와 인자), `services/answer_review.py`(`dur_notice`가 `MedicationAlerts`를 받음), `services/clinical_recommendation/model.py`(쓰이지 않게 되면 `Assessment.as_dict` 제거), 테스트(`tests/services/test_answer_review.py`의 `dur_notice` 입력, `tests/services/test_clinical_chat.py`, `tests/services/test_clinical_grounding.py`)
+- 선행 의존성: P-58
+- 완료 조건: 기준 출력 테스트 그대로 통과(SSE `meta`·Provider 입력·DUR 블록이 같음), `evidence_payload`·`model_dump`가 채팅·추천 요청마다 한 번씩만 불림(호출 횟수 테스트), `dur_notice`가 dict를 받지 않음(`mypy`), `schema_doc --check` 통과
+- 검증: `uv run pytest`, `uv run mypy`, `uv run python -m ax_g_ai.services.clinical_recommendation.schema_doc --check`
+- 위험/승인/가역성: 응답 계약 변경 없음(Two-way). D-45의 중단 조건에 걸리면 해당 보기만 지금 방식으로 두고 D-45에 기록한다
+
+#### P-60. 처방일 단일 필드와 저장 형식 2판 — 미착수
+- 연결: R-N22 / D-44, D-03, D-04, D-19, D-21, D-23
+- 작업 및 변경 파일: `adapters/main_bridge.py`(처방일 원본 이름 목록, `prescription_date`로 옮기고 `_extras`에서 제외), `services/patient_context_store.py`(`_FORMAT = 2`), `prompts/clinical.py`(`_PRESCRIPTION_DATE_KEYS` 제거, `mark_undated_prescriptions`), `services/answer_verification.py`(`_DATE_KEYS` 제거, `build_facts`), `services/answer_review.py`(`_DATE_KEYS` 제거, `_prescription`), 테스트(`tests/adapters/test_main_bridge.py`에 6가지 원본 이름 사례와 우선순위, `tests/adapters/test_redis_context_store.py`에 판 1 문서 → 404(`context_from_json` 판 확인 포함), `tests/services/test_answer_verification.py`·`tests/services/test_answer_review.py`·`tests/test_prompt_data_labels.py`의 입력 행을 `prescription_date`로), 기준 출력 기대값(`startDate` 사례를 추가할 경우만 이유와 함께 갱신), `docs/current_architecture.md`(처방 행 필드)
+- 선행 의존성: P-55, P-57(같은 `prompts/clinical.py`를 고친다)
+- 완료 조건: `grep -rn "prescriptionDate\|startDate\|orderDate" src`가 `main_bridge.py`에만 나옴, 같은 처방을 프롬프트·문장 검증·기록 블록이 같게 판단(원본 이름 6가지 각각), `prescriptionDate` 사례의 기준 출력 그대로 통과, 판 1 문서 → 404
+- 검증: `uv run pytest`, `uv run mypy`, Redis 있을 때 `tests/adapters/test_redis_context_store.py`. 배포 전 서버 출시 게이트(5절 `benchmarks gate`) 1회 — 프롬프트 판이 바뀐다(R-N12)
+- 위험/승인/가역성: 배포 직후 이미 준비된 환자는 한 번 404를 받고 다시 준비해야 한다(문맥 보관 최대 12시간). Bridge가 자동으로 다시 준비하는지 확인 필요(요구사항 6절). 롤백은 커밋 되돌리기(Two-way, 되돌릴 때도 한 번 더 404)
+
 ## 4. 후속 제안 (요구사항 미정)
 
 요구사항에 없으므로 Step으로 두지 않는다. 채택하면 요구사항부터 추가한다.
@@ -507,6 +564,6 @@ docker compose -f compose.yaml config --quiet                     # 배포 구�
 
 - 모든 `R-*`는 `D-*`·`P-*`·검증으로 연결된다([requirements.md](requirements.md) 7절, [software_design.md](software_design.md) 7절).
 - 모든 `P-*`·`P-R*`는 하나 이상의 `R-*`와 `D-*`에 연결된다.
-- 차단 요소: 없음. 일반 사용자 기능 제거(P-54)와 음성 입력(P-47~P-51, P-53)은 구현·로컬 검증을 마쳤다. 실제 OpenAI·GPU 서버 호출과 인식 품질은 P-R16(평가셋·합격 기준 필요), 전처리 P-52는 보류다.
+- 차단 요소: 없음. 일반 사용자 기능 제거(P-54)와 음성 입력(P-47~P-51, P-53)은 구현·로컬 검증을 마쳤다. 챗봇 경로 정리(P-55~P-60)는 문서만 고쳤고 바로 진행할 수 있다. P-60 배포만 Bridge의 404 처리 확인이 필요하다. 실제 OpenAI·GPU 서버 호출과 인식 품질은 P-R16(평가셋·합격 기준 필요), 전처리 P-52는 보류다.
 - 음성 입력 전 기존 구현은 모두 끝났고, 남은 것은 외부 입력(약사·의료진 검토, 원본 파일, 키·승인)과 서버 측정이다.
-- 작업 트리에 커밋하지 않은 변경: P-54 전체(삭제·수정 파일, 이 문서 3종), `docs/clinical_corpus_postgres.md`(P-R09). `docs/contracts/consumer-api-spec.md`는 git에 올린 적 없는 파일이라 지우지 않았다 — 새 프로젝트로 옮긴 뒤 지운다.
+- P-54는 커밋 `eb043d2`에 들어갔다. 작업 트리에 커밋하지 않은 변경: P-55~P-60 계획(문서 3종), `docs/clinical_corpus_postgres.md`(P-R09). `docs/contracts/consumer-api-spec.md`는 git에 올린 적 없는 파일이라 지우지 않았다 — 새 프로젝트로 옮긴 뒤 지운다.

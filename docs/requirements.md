@@ -1,6 +1,6 @@
 # AX-G AI 요구사항 정의서
 
-> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(R-N21). 요구사항은 코드·테스트·계약 문서에서 확인한 동작이며 근거를 검증 열에 적었다.
+> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(R-N21) + 챗봇 경로 정리 요구(R-F24 변경, R-N22·R-N23, 미착수). 요구사항은 코드·테스트·계약 문서에서 확인한 동작이며 근거를 검증 열에 적었다.
 > 설계는 [software_design.md](software_design.md)(`D-*`), 구현 Step과 남은 작업은 [implementation_plan.md](implementation_plan.md)(`P-*`)에 있다.
 > ID는 코드 주석이 참조하므로 바꾸지 않는다. 새 요구사항은 다음 번호로 추가한다.
 >
@@ -12,6 +12,7 @@
 |---|---|
 | 완료 | 코드와 자동 테스트에 반영됨(2026-12-03 일반 사용자 기능 제거 후 `pytest` 374 통과·22 건너뜀, `ruff`·`mypy` 오류 0) |
 | 완료 · 운영 확인 남음 | 코드는 끝났고, 실데이터·실제 외부 호출·서버 측정이 남음. 남은 일은 괄호의 `P-R*` |
+| 미착수 | 요구사항·설계·구현 Step만 정했고 코드는 아직 바꾸지 않음 |
 
 ## 1. 목적과 범위
 
@@ -100,7 +101,7 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-F21 | Provider는 `openai`(Responses, `store: false`)와 `openai_compatible`(Chat Completions) 중 설정으로 고른다. `openai_compatible`은 `OPENAI_*` 값을 읽지 않는다 | 필수 | `tests/adapters/test_openai.py`, `tests/test_config.py` | 완료 |
 | R-F22 | 도메인 예외는 정해진 오류 코드(400·403·404·502·503·500)로만 응답한다. 스트림은 첫 delta 전 실패를 JSON 오류로, 이후 실패를 `error` 이벤트로 보내며 `done`을 보내지 않는다 | 필수 | Provider 원문 오류·API Key가 응답에 없음. `tests/test_api.py` | 완료 |
 | R-F23 | 모델 프로필(`compact`·`capable`)과 모델별 Provider 설정을 고를 수 있다: 샘플링 온도, 반복 억제(`extra_body`), 지시문 앞 신원 문장, 사고를 끌 작업 목록(`AI_NO_THINKING_OPERATIONS`). 배포 스크립트는 모델별 권장값과 적용 결과를 출력한다. OpenAI 사고량 기본은 `low` | 필수 | OpenAI Provider에 자체 모델 전용 값이면 기동 거부, 지정 작업만 `enable_thinking=false`. `tests/test_config.py`, `tests/adapters/test_openai.py` | 완료(OpenAI 경로 품질은 P-R12) |
-| R-F24 | Provider에 보내는 데이터는 한국어 항목 이름(기본; `AX_G_PROMPT_DATA_LABELS=english`는 비교용)으로 쓰고 내부 식별자는 뺀다. 처방일 없는 처방은 `처방(처방일 기록 없음)` 묶음으로, 측정 시점 없는 혈당은 `측정 시점: 기록 없음`으로 명시한다. 저장된 EMR은 바꾸지 않고, 규칙 문구에 환자처럼 보이는 예시 수치를 두지 않는다 | 필수 | `tests/test_prompt_data_labels.py` | 완료 |
+| R-F24 | Provider에 보내는 데이터는 한국어 항목 이름으로만 쓰고 내부 식별자는 뺀다. 영문 키 표기 옵션(`AX_G_PROMPT_DATA_LABELS=english`)은 두지 않는다 — 비교 실험에서 한국어 표기와의 품질 차이가 표본 오차 수준이었다([local_llm_quality_report.md](local_llm_quality_report.md), 사용자 결정 2026-12-03). 처방일 없는 처방은 `처방(처방일 기록 없음)` 묶음으로, 측정 시점 없는 혈당은 `측정 시점: 기록 없음`으로 명시한다. 저장된 EMR은 바꾸지 않고, 규칙 문구에 환자처럼 보이는 예시 수치를 두지 않는다 | 필수 | 남아 있는 `AX_G_PROMPT_DATA_LABELS` 환경 변수는 읽지 않으며(값이 `english`여도 정상 기동, 한국어 표기), 한국어 프롬프트 본문은 옵션 제거 전과 같다. `tests/test_prompt_data_labels.py` | 완료(영문 옵션 제거는 미착수, P-57) |
 | R-F25 | DUR 판정은 서버가 만든 DUR 점검 블록으로만 표시하고 채팅·추천 답변 끝에 붙인다. `compact`는 본문의 DUR 판단을 막고, `capable`은 DUR 사유·근거 범위의 설명과 근거를 붙인 검토 선택지만 허용한다. DUR만 묻는 질문은 블록을 즉시 보내고(근거 검색 없음), `capable`은 사고 없는 짧은 해설(다섯 문장 이내)을 잇는다. 해설이 실패하면 블록만으로 정상 종료한다 | 필수 | 반대 결론·"안전하다"·처방 변경 명령형 없음. `tests/services/test_answer_review.py`, `tests/test_clinical_recommendation_api.py` | 완료 |
 | R-F26 | 답변 앞부분이 질문 되풀이뿐이거나 JSON이면 첫 조각 전에 한 번 다시 요청하고, 두 번 모두 쓸 수 없으면 200으로 고정 안내 문장을 보낸다(DUR 블록이 붙으면 포함). Provider 호출 실패는 `502 AI_PROVIDER_UNAVAILABLE` | 필수 | `tests/services/test_answer_review.py` | 완료 |
 | R-F27 | 모든 답변 스트림은 문장 단위로 이 요청의 자료(EMR·규칙 평가·근거·질문·메모)와 대조한다: 자료에 없는 날짜, 자료에 없는 환자 수치(임상 단위; 기준값·계산한 차이 제외), 측정 시점 없는 혈당의 공복·식후 단정, 처방일 없는 처방의 날짜, 처방 명령형 지시. 첫 문장(공백만 있는 줄 제외)이 걸리면 한 번 다시 요청하고, 이후 걸린 문장은 빼고 생략 안내를 붙이며, 통과 문장이 없으면 고정 안내 문장을 보낸다 | 필수 | 위반 종류별·재요청·제거·안내 정책 테스트(빈 줄로 시작하는 답변 포함). 판단 적절성·누락은 대상 아님. `tests/services/test_answer_verification.py` | 완료 |
@@ -148,6 +149,8 @@ R-F33~R-F40(API 프로필, 건강 질의응답, 처방전 분석, 코드 추출,
 | R-N19 | 음성 입력의 개인정보 최소화: 음성·전사문은 디스크·로그·추적 본문에 쓰지 않고, 응답에는 비식별화한 전사문만 담는다. 로그는 엔진·모델·음성 바이트 수·소요 시간·글자 수·지운 수·오류 분류만 남긴다(`stt_usage`, `stt_failed`). 엔진 요청은 제한 시간(`AX_G_STT_TIMEOUT_SECONDS`, 기본 30초)을 두고 재시도하지 않는다. `AX_G_STT_REQUIRE_LOCAL=true`이면 `openai` 설정을 기동 거부한다 | 필수 | 로그·예외 메시지에 전사문·키 없음, 로컬 강제 + `openai` → fail-closed. `tests/adapters/test_openai_stt.py`, `tests/test_transcription_api.py`, `tests/test_config.py` | 완료 |
 | R-N20 | STT가 꺼져 있으면 기존 임상 API의 동작과 응답은 그대로다(`/ready`에 `stt: disabled` 필드만 추가). STT 서비스 모듈은 EMR 변환기·환자 문맥 저장소·답변 생성 모듈을 import하지 않으며 STT 엔진 장애가 다른 엔드포인트에 영향을 주지 않는다 | 필수 | 전체 회귀, `tests/test_architecture.py` | 완료 |
 | R-N21 | 이 저장소는 임상 API만 제공한다. 일반 사용자 라우트(`/v1/consumer/...`), 처방전 OCR 어댑터, 공개 약·상병 데이터 적재·조회 코드와 명령, 전용 compose 파일, 스냅샷 폴더를 두지 않는다. `AX_G_API_PROFILE`은 `clinical`만 받고 다른 값(예전 `consumer`)이면 fail-closed 앱으로 뜬다 — 예전 consumer 배포 파일이 새 이미지로 임상 API를 일반 사용자 포트에 여는 것을 막기 위해서다. `AX_G_OCR_*`·`AX_G_DRUG_INFO_*`는 읽지 않는다. PostgreSQL `drug_info` 스키마와 데이터는 지우지 않는다(6절 승인 필요). R-F33~R-F40, R-N16~R-N18은 이관(3.2절) | 필수 | `AX_G_API_PROFILE=consumer` → `ConfigurationError`, 공개 경로 집합에 `/v1/consumer/*` 없음. `tests/test_config.py`, `tests/test_api.py`, `tests/test_architecture.py`, `docker compose -f compose.yaml config`, 저장소 검색 | 완료 |
+| R-N22 | 처방일은 EMR 변환 단계에서 처방 행의 `prescription_date` 한 필드로 맞춘다. 원본 필드 `prescriptionDate`·`prescription_date`·`startDate`·`start_date`·`orderDate`·`order_date` 중 이 순서로 처음 값이 있는 것을 옮긴다. 프롬프트의 처방일 없는 처방 묶음(R-F24), 문장 검증의 처방일 차용 검사(R-F27), 요약 기록 블록의 처방일(R-F29)은 이 필드만 읽는다. 처방일 판단 규칙을 두 곳 이상에 두지 않는다. 이 변경 전에 저장된 환자 문맥은 읽지 않고 `404 PATIENT_CONTEXT_NOT_READY`로 다시 준비를 요청한다. Provider 입력은 원본이 `prescriptionDate`·`prescription_date`가 아닌 행의 처방일 항목 이름만 바뀐다(예: 영문 그대로이던 `startDate` → `처방일`) | 필수 | 원본 필드 이름이 6가지 중 무엇이든 세 기능의 처방일 판단이 같음, `prescriptionDate` 입력의 Provider 입력은 변경 전과 같음, 처방일 필드 목록이 `adapters/main_bridge.py`에만 있음, 예전 형식 문맥 → 404. `tests/adapters/test_main_bridge.py`, `tests/services/test_answer_verification.py`, `tests/services/test_answer_review.py`, `tests/test_prompt_data_labels.py`, `tests/adapters/test_redis_context_store.py` | 미착수(P-60) |
+| R-N23 | 챗봇 경로(근거 준비 → 채팅 서비스 → API 응답)의 내부 구조를 정리하되 API 응답·Provider 입력·서버 블록은 바꾸지 않는다: ① 규칙 평가 결과는 근거 준비부터 채팅 서비스까지 타입이 있는 모델로 넘기고, JSON 형태로는 요청마다 한 번만 바꿔 SSE `meta`·프롬프트·문장 검증이 함께 쓴다(근거 목록도 같음). ② 근거 준비 모듈은 채팅 서비스를 import하지 않고 근거를 직접 검색한다. ③ 호출하는 곳이 없거나 항상 같은 값을 돌려주는 코드와 기존 import 경로 유지용 재수출을 두지 않는다 | 필수 | 고정 입력(진단·약·기타·DUR만 묻는 채팅 질문, 추천, 요약)에서 SSE `meta`·Provider 요청 본문·지시문·스트림 텍스트가 변경 전과 같음(기준 출력 테스트), `clinical_grounding`이 `clinical_chat`을 import하지 않음, `mypy` 오류 0. 기준 출력 테스트(예상 경로 `tests/test_chat_path_golden.py`), `tests/test_architecture.py` | 미착수(P-55, P-56, P-58, P-59) |
 
 ## 5. AI·확률적 기능의 평가 기준
 
@@ -166,6 +169,8 @@ R-F33~R-F40(API 프로필, 건강 질의응답, 처방전 분석, 코드 추출,
 | 가정 | Bridge가 호출자 인증·인가, 같은 환자 준비 요청의 직렬화, 질문·메모의 식별정보 관리를 맡는다 |
 | 가정 | `/health`는 프로세스 응답만, `/ready`는 AI 설정·Redis·말뭉치 DB·STT 설정을 보고하되 Provider 실제 연결은 확인하지 않는다(`tests/test_readiness.py`) |
 | 사실 | 일반 사용자 기능은 별도 프로젝트로 관리하고 이 저장소에서 제거한다(사용자 결정 2026-12-03). 새 프로젝트는 커밋 `959233b`의 파일을 가져간다 |
+| 사실 | 챗봇 경로 구조 검토(2026-12-03)에 따라 영문 키 프롬프트 옵션 제거, 근거 검색 분리, 평가 결과 표현 단일화, 처방일 필드 통일, 남은 미사용 코드 제거를 하기로 했다(사용자 결정 2026-12-03). 동작을 바꾸지 않는 정리이며, 처방일 통일만 저장 형식이 바뀐다 |
+| 확인 필요 | Bridge가 `404 PATIENT_CONTEXT_NOT_READY`를 받으면 환자 준비를 자동으로 다시 하는지. R-N22 배포 직후 이미 준비된 환자는 모두 한 번 404를 받는다(문맥 보관 기간 최대 12시간). 자동이 아니면 배포 시점을 진료 시간 밖으로 잡는다 |
 | 확인 필요 | DUR 이름 매칭의 같은 성분 표기 21개·염 단어·제외 단어 — 약사 검토([dur_name_matching_review.md](dur_name_matching_review.md) 7절, P-R02) |
 | 확인 필요 | 노인주의 기준 나이(65세)의 공고 원문 대조(P-R03), DUR 용량주의·투여기간주의 원본 파일 확보(P-R04) |
 | 확인 필요 | 말뭉치 규칙·문단 전부 `draft` — 의료진 검수 일정(P-R05) |
@@ -219,7 +224,7 @@ R-F33~R-F40(API 프로필, 건강 질의응답, 처방전 분석, 코드 추출,
 | R-F21 | D-05 | P-02, P-06 | `tests/adapters/test_openai.py` |
 | R-F22 | D-01 | P-11 | `tests/test_api.py` |
 | R-F23 | D-05, D-18, D-19 | P-19, P-R12 | `tests/test_config.py`, `tests/adapters/test_openai.py` |
-| R-F24 | D-19 | P-16 | `tests/test_prompt_data_labels.py` |
+| R-F24 | D-19 | P-16, P-57 | `tests/test_prompt_data_labels.py` |
 | R-F25 | D-07, D-20 | P-17, P-19 | `tests/services/test_answer_review.py` |
 | R-F26 | D-06 | P-18 | `tests/services/test_answer_review.py` |
 | R-F27 | D-06, D-21 | P-21, P-24 | `tests/services/test_answer_verification.py` |
@@ -252,3 +257,5 @@ R-F33~R-F40(API 프로필, 건강 질의응답, 처방전 분석, 코드 추출,
 | R-N19 | D-36, D-37, D-41 | P-47, P-48, P-50, P-51 | `tests/adapters/test_openai_stt.py`, `tests/test_transcription_api.py`, `tests/test_config.py` |
 | R-N20 | D-17, D-37 | P-50, P-53 | `tests/test_architecture.py`, 전체 회귀 |
 | R-N21 | D-02, D-17, D-43 | P-54 | `tests/test_config.py`, `tests/test_api.py`, `tests/test_architecture.py` |
+| R-N22 | D-03, D-04, D-44 | P-55, P-60 | `tests/adapters/test_main_bridge.py`, `tests/services/test_answer_verification.py`, `tests/services/test_answer_review.py`, `tests/adapters/test_redis_context_store.py` |
+| R-N23 | D-07, D-32, D-45, D-46, D-47 | P-55, P-56, P-58, P-59 | 기준 출력 테스트, `tests/test_architecture.py`, `mypy` |
