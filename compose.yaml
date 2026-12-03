@@ -104,8 +104,6 @@ services:
       # 현재 말뭉치·용량 규칙은 전부 의료진 미검수(draft)라, 끄면 근거 인용·추천 진단/검사·용량 참고가 비활성이 된다.
       AX_G_EVIDENCE_INCLUDE_UNREVIEWED: ${AX_G_EVIDENCE_INCLUDE_UNREVIEWED:-true}
       AX_G_CLINICAL_DOSES_ENABLED: ${AX_G_CLINICAL_DOSES_ENABLED:-true}
-      # AI에 보내는 데이터의 항목 이름 표기: korean(한국어 이름, 기본) 또는 english(영문 키, 비교 실험용). 바꾼 뒤 ax-g-ai만 다시 시작하면 된다.
-      AX_G_PROMPT_DATA_LABELS: ${AX_G_PROMPT_DATA_LABELS:-korean}
       # 추천 규칙 평가의 조건부(possible)·참고 항목 수와 규칙 근거 문단 수 상한. 줄이면 화면 assessment와 AI 입력이 함께 줄어
       # 자체 모델의 사고 시간이 준다(추천 입력 약 16K 토큰). 바꿀 때는 벤치마크·출시 게이트로 비교한다.
       AX_G_RECOMMENDATION_MAX_POSSIBLE: ${AX_G_RECOMMENDATION_MAX_POSSIBLE:-12}

@@ -32,7 +32,7 @@ class VerifiedStream:
     async def stream(
         self, request: OpenAIRequest, question: str, facts: Facts, *, has_notice: bool = False, fallback: bool = True,
     ) -> AsyncIterator[str]:
-        """``checked`` 스트림을 문장 단위로 검증해 통과한 문장만 내보낸다(``answer_verification``).
+        """``_checked`` 스트림을 문장 단위로 검증해 통과한 문장만 내보낸다(``answer_verification``).
 
         역할: 문장이 완성될 때마다 이 요청의 자료(``facts``)와 대조한다. 아직 아무것도 내보내지 않았을 때 걸리면 한 번 다시
             요청하고, 내보내기 시작한 뒤(또는 다시 받은 답변에서) 걸리면 그 문장을 빼고 답변 끝에 생략 안내(``OMISSION_NOTE``)를
@@ -50,7 +50,7 @@ class VerifiedStream:
         sent, omitted, regenerated = 0, 0, False
         for attempt in (1, 2):
             splitter, restart = SentenceSplitter(), False
-            deltas = self.checked(request, question, has_notice=has_notice, fallback=fallback)
+            deltas = self._checked(request, question, has_notice=has_notice, fallback=fallback)
             try:
                 async for delta in deltas:
                     for sentence in splitter.feed(delta):
@@ -90,7 +90,7 @@ class VerifiedStream:
             request.operation, sent, sum(dropped.values()), regenerated, ",".join(sorted(dropped)) or "-",
         )
 
-    async def checked(
+    async def _checked(
         self, request: OpenAIRequest, question: str, *, has_notice: bool = False, fallback: bool = True,
     ) -> AsyncIterator[str]:
         """Provider 스트림 앞부분을 점검해 질문 되풀이를 잘라 내고, 쓸 수 없으면 한 번 다시 요청한다.

@@ -14,7 +14,7 @@ SNAPSHOT = {
     "blood_pressure": [{"measured_at": "2026-06-20T17:12:00+09:00", "sbp": 138, "dbp": 82, "unit": "mmHg"}],
     "lab_results": [{"test_date": "2026-06-23T00:00:00+09:00", "value": "0.92", "item_name": "크레아티닌", "unit": "mg/dL"}],
     "prescriptions": [
-        {"med_name": "심바타틴정20밀리그램(심바스타틴)", "prescriptionDate": "2026-06-25"},
+        {"med_name": "심바타틴정20밀리그램(심바스타틴)", "prescription_date": "2026-06-25"},
         {"med_name": "클래리온정(클래리트로마이신)"},
     ],
 }

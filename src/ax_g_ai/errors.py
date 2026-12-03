@@ -17,6 +17,14 @@ class PatientContextNotReadyError(LookupError):
     """
 
 
+class PatientContextUnreadableError(LookupError):
+    """저장소에 있는 환자 문맥을 읽지 못했을 때 발생한다(저장 형식 판이 다름, 깨진 문서 등).
+
+    역할: API에서 404 ``PATIENT_CONTEXT_UNREADABLE``로 바뀐다. 준비하지 않았거나 만료된 문맥
+    (``PatientContextNotReadyError``)과 구분해 "저장된 환자 정보를 불러오지 못했다"를 바로 알린다(D-44, R-N22).
+    """
+
+
 class PatientContextUnavailableError(RuntimeError):
     """EMR payload 검증이 실패했을 때 발생한다.
 

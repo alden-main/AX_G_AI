@@ -6,17 +6,14 @@
 역할: 작은 자체 모델은 입력 JSON의 영문 키(``recorded_none``, ``medication_alerts``)와 상태값(``met``)을 답변에 그대로
 옮기는 일이 잦다. 입력에 없는 단어는 출력에도 나오지 않으므로 모델이 보는 이름을 의료진의 한국어 용어로 바꾼다. 규칙 문구
 (``prompts.clinical``)도 같은 이름을 가리킨다(⟪이름⟫ 표시자, ``render_rule``). 사전에 없는 키는 그대로 두고, 모델에 필요 없는
-내부 식별자는 뺀다. 영어로 학습한 모델이 영문 키를 더 정확히 읽는지 비교할 수 있도록 영문 키 표기(``english``)도 둔다.
+내부 식별자는 뺀다. 영문 키 표기(비교 실험용)는 한국어 표기와 품질 차이가 표본 오차 수준이라 두지 않는다(R-F24, D-19).
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any, Final, Literal
-
-# 프롬프트 데이터 표기 방식. korean: 한국어 항목 이름(기본), english: 영문 키(비교 실험용, ``AX_G_PROMPT_DATA_LABELS``).
-PromptLabels = Literal["korean", "english"]
+from typing import Any, Final
 
 # 모델이 쓸 일이 없는 내부 식별자·코드(답변에 옮겨 적는 일만 생긴다). 표시 이름(``label``·``name``)은 남는다.
 _DROP: Final = frozenset({"id", "key", "region", "review_notice", "chunk_id", "claim_id", "record_id", "review_status", "updated_at"})
@@ -113,44 +110,22 @@ def korean_view(value: Any) -> Any:
     return value
 
 
-# 규칙 문구의 ⟪이름⟫ 표시자가 가리키는 영문 키·값(english 표기). 각 이름은 KEY_NAMES 또는 VALUE_NAMES의 한국어 이름과 같다
-# (테스트가 확인한다). 같은 한국어 이름이 여러 키에 쓰이는 경우(예: '처방')가 있어 규칙에서 쓰는 뜻을 명시한다.
-RULE_KEYS: Final[Mapping[str, str]] = {
-    "환자 기본 정보": "calculation_context", "기록상 없음": "recorded_none", "측정 시점": "timing_type",
-    "출처": "sources", "제목": "title", "출처명": "source_titles", "번호": "n", "지침 간 차이": "conflicts", "지역": "region_label",
-    "우선순위": "priority", "참고": "reference", "판정": "status", "충족": "met", "조건부": "possible", "충족 조건": "matched",
-    "확인 필요 정보": "missing", "이미 기록된 진단": "already_recorded", "근거 번호": "evidence_refs", "검사값 해석": "lab_interpretations",
-    "적용한 소견": "findings_used", "대체한 국내 기준": "superseded_by", "소견 충돌": "finding_conflicts",
-    "DUR 점검 결과": "medication_alerts", "용량 결과": "dose_assessments", "대상": "anchor", "현재 처방": "prescribed",
-    "요청 약": "requested", "계산": "calculations", "값": "value", "범위": "range", "입력값": "inputs", "공식": "formula",
-    "신기능 구간": "renal", "구간": "band", "근거": "basis", "검사일": "test_date", "처방": "prescriptions", "기준 대조": "check",
-    "기준 초과": "exceeds", "1일 용량(mg)": "daily_mg", "1일 용량 계산 근거": "daily_basis", "기준 1일 최대(mg)": "limit_daily_mg",
-    "기준 근거": "limit_basis", "적용 안 함": "not_applied", "용량 조건": "rules", "경고 비고": "alert_note", "적응증": "indication",
-    "경고 단계": "alert", "금기": "contraindicated", "높음": "high", "처방(처방일 기록 없음)": "undated_prescriptions",
-}
+# 규칙 문구의 ⟪이름⟫ 표시자가 가리킬 수 있는 한국어 이름: 데이터 항목 이름, 상태값 이름, 소견 이름.
+RULE_NAMES: Final[frozenset[str]] = frozenset(
+    {*KEY_NAMES.values(), *(name for names in VALUE_NAMES.values() for name in names.values()), *FINDING_NAMES.values()}
+)
 _RULE_MARKER = re.compile(r"⟪([^⟫]+)⟫")
 
 
-def render_rule(template: str, labels: PromptLabels) -> str:
-    """규칙 문구의 ⟪이름⟫을 ``korean``이면 '이름'(따옴표), ``english``이면 영문 키로 바꾼다.
+def render_rule(template: str) -> str:
+    """규칙 문구의 ⟪이름⟫을 데이터와 같은 한국어 이름 '이름'(따옴표)으로 바꾼다.
 
-    예외: 표시자 이름이 ``RULE_KEYS``에 없으면 ``KeyError``(규칙 문구와 이름표가 어긋남).
+    예외: 표시자 이름이 ``RULE_NAMES``에 없으면 ``KeyError``(규칙 문구와 이름표가 어긋남).
     """
     def replace(match: re.Match[str]) -> str:
-        key = RULE_KEYS[match.group(1)]  # 이름표에 없는 표시자는 KeyError
-        return f"'{match.group(1)}'" if labels == "korean" else key
+        name = match.group(1)
+        if name not in RULE_NAMES:
+            raise KeyError(name)
+        return f"'{name}'"
 
     return _RULE_MARKER.sub(replace, template)
-
-
-def prompt_data(value: Any, labels: PromptLabels) -> Any:
-    """프롬프트에 실을 데이터: ``korean``이면 ``korean_view``, ``english``이면 내부 식별자만 뺀 원래 키."""
-    return korean_view(value) if labels == "korean" else _without_internal(value)
-
-
-def _without_internal(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {key: _without_internal(item) for key, item in value.items() if key not in _DROP}
-    if isinstance(value, list):
-        return [_without_internal(item) for item in value]
-    return value

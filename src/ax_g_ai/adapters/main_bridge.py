@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 from zoneinfo import ZoneInfo
 
 from ax_g_ai.errors import PatientContextUnavailableError, PatientMismatchError
@@ -247,8 +247,8 @@ class RawEmrPayloadMapper:
                     row["reference_efficacy"] = reference.efficacy[:600]
                 if reference.precautions is not None:
                     row["reference_precautions"] = reference.precautions[:600]
-            # 알려진 필드 밖의 필드(복용 지시, 투여 경로, 시작일 등)도 같은 식별자 경계를 통과한다.
-            row.update(_extras(item, tuple(source for source, _target in allowed)))
+            # 알려진 필드 밖의 필드(복용 지시, 투여 경로, 시작일 등)도 같은 식별자 경계를 통과한다. 처방일은 한 필드로 맞춘다.
+            row.update(_with_prescription_date(_extras(item, tuple(source for source, _target in allowed))))
             if row:
                 result.append(row)
         return result
@@ -303,6 +303,31 @@ class RawEmrPayloadMapper:
         value = source.get(key)
         if isinstance(value, str) and value.strip():
             target[target_key] = value
+
+
+# 처방일로 보는 EMR 원본 필드(이 순서로 처음 값이 있는 것을 쓴다). 처방일 판단 규칙은 여기에만 둔다(D-44, R-N22).
+_PRESCRIPTION_DATE_SOURCES: Final = ("prescriptionDate", "prescription_date", "startDate", "start_date", "orderDate", "order_date")
+_PRESCRIPTION_DATE: Final = "prescription_date"
+
+
+def _with_prescription_date(fields: Mapping[str, object]) -> dict[str, object]:
+    """처방 행의 처방일을 ``prescription_date`` 한 필드로 맞춘다(D-44).
+
+    역할: ``_PRESCRIPTION_DATE_SOURCES`` 중 이 순서로 처음 값(``None``·빈 문자열이 아님)이 있는 필드를 그 자리에서
+        ``prescription_date``로 바꾼다(필드 순서 유지, 값은 그대로). 고르지 않은 다른 날짜 필드는 원래 이름으로 남기되, 빈
+        ``prescription_date``가 고른 필드와 겹치면 뺀다. 처방일이 없으면 입력을 그대로 돌려준다. 프롬프트·문장 검증·기록 블록은
+        ``prescription_date``만 읽는다.
+    """
+    chosen = next((name for name in _PRESCRIPTION_DATE_SOURCES if fields.get(name) not in (None, "")), None)
+    if chosen is None:
+        return dict(fields)
+    result: dict[str, object] = {}
+    for key, value in fields.items():
+        if key == chosen:
+            result[_PRESCRIPTION_DATE] = value
+        elif key != _PRESCRIPTION_DATE:
+            result[key] = value
+    return result
 
 
 def _extras(item: Mapping[str, Any], handled: tuple[str, ...]) -> dict[str, object]:

@@ -90,6 +90,10 @@ class LayeringTest(unittest.TestCase):
         result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
         self.assertEqual(result.stdout.strip(), "")
 
+    def test_grounding_does_not_depend_on_the_chat_service(self) -> None:
+        # R-N23·D-46: 근거 준비는 근거를 직접 검색하고, 소견 추출은 넘겨받은 함수로 한다(채팅 서비스 → 근거 준비 한 방향).
+        self.assert_no_imports(module_files("services/clinical_grounding"), ("ax_g_ai.services.clinical_chat",))
+
     def test_edge_imports_no_profile_specific_code(self) -> None:
         self.assert_no_imports(module_files("edge"), ("ax_g_ai.adapters", "ax_g_ai.services", "ax_g_ai.api",
                                                       "ax_g_ai.runtime", "ax_g_ai.config"))

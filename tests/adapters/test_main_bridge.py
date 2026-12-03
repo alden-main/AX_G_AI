@@ -158,3 +158,54 @@ class RawEmrPayloadMapperTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PrescriptionDateTest(unittest.TestCase):
+    """R-N22·D-44: 처방일은 EMR 변환에서 ``prescription_date`` 한 필드가 되고, 읽는 세 곳이 같게 판단한다."""
+
+    SOURCES = ("prescriptionDate", "prescription_date", "startDate", "start_date", "orderDate", "order_date")
+
+    def prescriptions(self, *items: dict) -> list[dict]:
+        payload = {"data": {"patient": {"patientId": "pid-1"},
+                            "medicineDtailList": [{"medCode": "111111111", "medName": "클래리정", **item} for item in items]}}
+        return RawEmrPayloadMapper().map("pid-1", payload).data["prescriptions"]
+
+    def readers(self, rows: list[dict]) -> tuple[bool, bool, bool]:
+        """(프롬프트가 처방일 있음으로 둠, 문장 검증이 처방일 없는 약으로 보지 않음, 기록 블록이 처방일을 씀)."""
+        from ax_g_ai.prompts.clinical import mark_undated_prescriptions
+        from ax_g_ai.services.answer_review import record_notice
+        from ax_g_ai.services.answer_verification import build_facts
+
+        summary = {"prescriptions": rows}
+        prompt_dated = "undated_prescriptions" not in mark_undated_prescriptions(summary)
+        verifier_dated = build_facts(summary).undated_drugs == ()
+        block_dated = "처방일 기록 없음" not in (record_notice(summary) or "")
+        return prompt_dated, verifier_dated, block_dated
+
+    def test_each_source_name_becomes_the_single_field_and_all_readers_agree(self) -> None:
+        for source in self.SOURCES:
+            with self.subTest(source=source):
+                rows = self.prescriptions({source: "2026-09-01", "dosage": 500})
+                self.assertEqual(rows[0]["prescription_date"], "2026-09-01")
+                self.assertEqual([key for key in rows[0] if key in self.SOURCES], ["prescription_date"])
+                self.assertEqual(self.readers(rows), (True, True, True))
+        undated = self.prescriptions({"dosage": 500})
+        self.assertNotIn("prescription_date", undated[0])
+        self.assertEqual(self.readers(undated), (False, False, False))
+
+    def test_the_first_non_blank_source_wins_and_other_dates_keep_their_names(self) -> None:
+        row = self.prescriptions({"prescriptionDate": "", "startDate": "2026-09-02", "orderDate": "2026-09-01"})[0]
+        self.assertEqual(row["prescription_date"], "2026-09-02")
+        self.assertEqual(row["orderDate"], "2026-09-01")
+        self.assertEqual(row["prescriptionDate"], "")
+        self.assertNotIn("startDate", row)
+        # A blank field already named prescription_date never shadows the chosen date.
+        row = self.prescriptions({"prescription_date": "", "orderDate": "2026-09-01"})[0]
+        self.assertEqual(row["prescription_date"], "2026-09-01")
+        self.assertNotIn("orderDate", row)
+
+    def test_field_order_is_kept_so_the_prompt_does_not_move(self) -> None:
+        row = self.prescriptions({"route": "PO", "prescriptionDate": "2026-09-01", "instructions": "식후"})[0]
+        keys = list(row)
+        self.assertLess(keys.index("route"), keys.index("prescription_date"))
+        self.assertLess(keys.index("prescription_date"), keys.index("instructions"))

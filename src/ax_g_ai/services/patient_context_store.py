@@ -22,7 +22,8 @@ from cachetools import TTLCache
 from ax_g_ai.errors import PatientContextNotReadyError
 from ax_g_ai.services.clinical_recommendation import RuleInput
 
-_FORMAT = 1
+# 저장 형식 판. 문맥 데이터의 필드 계약이 바뀌면 올린다(2: 처방일을 ``prescription_date`` 한 필드로, D-44).
+_FORMAT = 2
 
 
 @dataclass(frozen=True)

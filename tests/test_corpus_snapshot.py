@@ -97,21 +97,21 @@ class ConcurrentCallsTest(unittest.TestCase):
     def test_note_extraction_and_evidence_search_run_at_the_same_time(self) -> None:
         overlap = {"seen": False}
 
-        class Service(ClinicalChatService):
-            loop: asyncio.AbstractEventLoop
-            searching = threading.Event()
+        searching = threading.Event()
 
+        class Service(ClinicalChatService):
             async def extract_findings(self, *, note, vocabulary):
                 # Completes only if the evidence search is running meanwhile (sequential calls would time out).
-                await asyncio.get_running_loop().run_in_executor(None, self.searching.wait, 2)
-                overlap["seen"] = self.searching.is_set()
+                await asyncio.get_running_loop().run_in_executor(None, searching.wait, 2)
+                overlap["seen"] = searching.is_set()
                 return await super().extract_findings(note=note, vocabulary=vocabulary)
 
-            def find_evidence(self, question, retriever=None):
-                self.searching.set()
-                return super().find_evidence(question, retriever)
+        class Index(InMemoryEvidenceIndex):
+            def search(self, question, limit):
+                searching.set()
+                return super().search(question, limit)
 
-        evidence = InMemoryEvidenceIndex.from_records(RULES["chunks.jsonl"], {}, include_unreviewed=True)
+        evidence = Index.from_records(RULES["chunks.jsonl"], {}, include_unreviewed=True)
         api = TestClient(create_app(Service(ScriptedProvider()), RawEmrPayloadMapper(), PatientContextStore(),  # type: ignore[arg-type]
                                     corpus=StaticCorpus(CorpusSnapshot(evidence, recommender()))))
         post_stream(api,"/internal/v1/patient-context", json=payload())

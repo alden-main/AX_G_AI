@@ -105,7 +105,7 @@ class RuntimeSettingsTest(unittest.TestCase):
             RuntimeSettings.from_environment()
 
     def test_stream_pacing_defaults_bounds_and_off_switch(self) -> None:
-        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.edge import StreamPacing
         from ax_g_ai.runtime import _stream_pacing
 
         with patch.dict(os.environ, {}, clear=True):

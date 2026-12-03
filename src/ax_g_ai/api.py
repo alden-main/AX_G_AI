@@ -7,7 +7,7 @@
 선택 기능인 의료진 음성 질의 전사(JSON, D-37)를 제공한다. Bridge가 스트리밍만 쓰므로 JSON 응답 엔드포인트는 두지 않는다. 모든 엔드포인트는 ``async``다. Provider 응답을 기다리는 동안 스레드를 점유하지 않으므로
 동시 요청 수가 스레드풀 크기(기본 40)에 묶이지 않고, ``/health``도 지연되지 않는다.
 도메인 예외는 아래 ``_ERROR_RESPONSES``의 예외 처리기에서 안전한 오류 코드로 바뀐다. 요청 로그·오류 처리·SSE 전송은
-``edge``에 있다(D-26). ``StreamPacing``·``_paced``는 기존 import 경로를 위해 다시 내보낸다.
+``edge``에 있다(D-26).
 """
 
 from __future__ import annotations
@@ -25,19 +25,20 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
 from ax_g_ai.adapters.main_bridge import RawEmrPayloadMapper
-from ax_g_ai.edge import ErrorBody, StreamPacing, _call, _paced, _stream, install_edge
+from ax_g_ai.edge import ErrorBody, StreamPacing, _call, _stream, install_edge
 from ax_g_ai.errors import (
     ClinicalChatProviderUnavailableError,
     InvalidAudioError,
     PatientContextNotReadyError,
     PatientContextUnavailableError,
+    PatientContextUnreadableError,
     PatientMismatchError,
     RecommendationUnavailableError,
     SpeechNotRecognizedError,
     SttFailedError,
     SttUnavailableError,
 )
-from ax_g_ai.services.clinical_chat import ClinicalChatService, evidence_payload
+from ax_g_ai.services.clinical_chat import ClinicalChatService
 from ax_g_ai.services.clinical_grounding import chat_grounding, recommendation_grounding, require_recommender, with_rule_input
 from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, CorpusSource, StaticCorpus
 from ax_g_ai.services.patient_context_store import ContextStore, PatientContextStore, PreparedRawEmrContext
@@ -46,11 +47,12 @@ from ax_g_ai.services.speech import SpeechTranscriber, decode_audio
 
 # Uvicorn의 error 로거를 써서 애플리케이션 경고도 Uvicorn 로그와 같은 컨테이너 표준 로깅 설정으로 나가게 한다.
 logger = logging.getLogger("uvicorn.error")
-__all__ = ["AppComponents", "ErrorBody", "StreamPacing", "_paced", "create_app"]
+__all__ = ["AppComponents", "ErrorBody", "create_app"]
 
 _SOURCE = "EMR 데이터베이스"
 _ERROR_RESPONSES: dict[type[Exception], tuple[int, str, str]] = {
     PatientContextNotReadyError: (404, "PATIENT_CONTEXT_NOT_READY", "환자 EMR 준비가 필요합니다."),
+    PatientContextUnreadableError: (404, "PATIENT_CONTEXT_UNREADABLE", "저장된 환자 EMR 정보를 불러오지 못했습니다. 환자 EMR을 다시 준비해 주세요."),
     PatientMismatchError: (403, "PATIENT_MISMATCH", "환자 정보가 일치하지 않습니다."),
     PatientContextUnavailableError: (502, "EMR_UNAVAILABLE", "환자 EMR 정보를 준비할 수 없습니다."),
     ClinicalChatProviderUnavailableError: (502, "AI_PROVIDER_UNAVAILABLE", "AI 답변을 준비할 수 없습니다."),
@@ -184,6 +186,8 @@ class AppComponents:
     store: ContextStore
     corpus: CorpusSource
     speech: SpeechTranscriber | None = None
+    # 근거 검색 한 번에 인용할 근거 문단 최대 개수(``AX_G_EVIDENCE_MAX_CHUNKS``, D-46).
+    evidence_limit: int = 3
 
 
 def app_components(request: Request) -> AppComponents:
@@ -217,6 +221,7 @@ def create_app(
     on_shutdown: Sequence[Callable[[], object]] = (),
     stream_pacing: StreamPacing | None = None,
     speech: SpeechTranscriber | None = None,
+    evidence_limit: int = 3,
 ) -> FastAPI:
     """새 내부 계약만 노출하는 ASGI 앱을 조립한다.
 
@@ -233,6 +238,7 @@ def create_app(
         on_shutdown: 종료 시 호출할 동기·비동기 정리 함수들.
         stream_pacing: 스트림 출력 속도 조절(D-24). ``None``(기본)이면 검증된 문장을 나누지 않고 그대로 보낸다.
         speech: 음성 질의 전사(D-37). ``None``(기본, 음성 입력 꺼짐)이면 전사 API가 ``STT_UNAVAILABLE``로 거부한다.
+        evidence_limit: 근거 검색 한 번에 인용할 근거 문단 최대 개수(D-46).
     출력: FastAPI 앱.
     """
 
@@ -250,7 +256,7 @@ def create_app(
     app = FastAPI(title="AX-G AI Clinical Chat API", version="1", lifespan=lifespan, separate_input_output_schemas=False)
     components = app.state.components = AppComponents(
         service, mapper or RawEmrPayloadMapper(), store or PatientContextStore(),
-        corpus or StaticCorpus(), speech,
+        corpus or StaticCorpus(), speech, evidence_limit,
     )
     app.state.stream_pacing = stream_pacing
 
@@ -421,16 +427,16 @@ async def _chat_call(
         components: 앱 구성 요소(문맥 저장소).
         service: 임상 채팅 서비스.
         snapshot: 이 요청의 말뭉치 스냅샷.
-    출력: Provider 인자(질문·참고 기록·문맥·근거·평가)와 응답 필드(출처·EMR 갱신 시각·근거)를 담은 ``_Call``.
+    출력: Provider 인자(질문·참고 기록·문맥·``Grounding``)와 응답 필드(출처·EMR 갱신 시각·근거)를 담은 ``_Call``.
+        근거 JSON은 ``Grounding.evidence_json`` 하나를 응답과 프롬프트가 함께 쓴다(D-45).
     예외: 문맥이 없으면 저장소의 ``PatientContextNotReadyError``가 전파된다.
     """
     context = with_rule_input(await components.store.get(body.patient_id), snapshot)
     # 검색은 임베딩 서버와 DB를 호출할 수 있으므로 이벤트 루프 밖에서 실행한다.
-    grounding = await run_in_threadpool(chat_grounding, body.question, context, service, snapshot)
+    grounding = await run_in_threadpool(chat_grounding, body.question, context, snapshot, evidence_limit=components.evidence_limit)
     return _Call(
-        {"question": body.question, "reference_record": body.reference_record, "snapshot": context.data,
-         "evidence": grounding.evidence, "assessment": grounding.assessment},
-        {"source": _SOURCE, "emr_updated_at": context.updated_at, "evidence": evidence_payload(grounding.evidence) or None},
+        {"question": body.question, "reference_record": body.reference_record, "snapshot": context.data, "grounding": grounding},
+        {"source": _SOURCE, "emr_updated_at": context.updated_at, "evidence": grounding.evidence_json or None},
     )
 
 
@@ -445,16 +451,15 @@ async def _recommendation_call(
         components: 앱 구성 요소(문맥 저장소).
         service: 임상 채팅 서비스.
         snapshot: 이 요청의 말뭉치 스냅샷.
-    출력: Provider 인자(문맥·평가·근거·메모·질문)와 응답 필드(출처·EMR 갱신 시각·평가·근거)를 담은 ``_Call``.
+    출력: Provider 인자(문맥·``Grounding``·메모·질문)와 응답 필드(출처·EMR 갱신 시각·평가·근거)를 담은 ``_Call``.
     예외: 문맥이 없으면 ``PatientContextNotReadyError``, 규칙이 없으면 ``RecommendationUnavailableError``가 전파된다.
     """
     context, grounding = await recommendation_grounding(
-        await components.store.get(body.patient_id), service, snapshot,
-        clinical_note=body.clinical_note, question=body.question, findings=body.findings, dose_drugs=body.dose_drugs,
+        await components.store.get(body.patient_id), snapshot,
+        evidence_limit=components.evidence_limit, extract_findings=service.extract_findings, clinical_note=body.clinical_note, question=body.question, findings=body.findings, dose_drugs=body.dose_drugs,
     )
     return _Call(
-        {"snapshot": context.data, "assessment": grounding.assessment, "evidence": grounding.evidence,
-         "clinical_note": body.clinical_note, "question": body.question},
+        {"snapshot": context.data, "grounding": grounding, "clinical_note": body.clinical_note, "question": body.question},
         {"source": _SOURCE, "emr_updated_at": context.updated_at, "assessment": grounding.assessment,
-         "evidence": evidence_payload(grounding.evidence) or None},
+         "evidence": grounding.evidence_json or None},
     )

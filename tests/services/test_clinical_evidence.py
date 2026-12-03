@@ -11,7 +11,8 @@ from ax_g_ai.adapters.main_bridge import RawEmrPayloadMapper
 from ax_g_ai.api import create_app
 from ax_g_ai.corpus.gate import is_citable
 from ax_g_ai.services.clinical_chat import ClinicalChatService
-from ax_g_ai.services.clinical_evidence import InMemoryEvidenceIndex
+from ax_g_ai.services.clinical_evidence import InMemoryEvidenceIndex, search_evidence
+from ax_g_ai.services.clinical_grounding import Grounding
 from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, StaticCorpus
 from tests.services.test_clinical_chat import SNAPSHOT, RecordingProvider
 from tests.sse import collect, post_stream
@@ -130,8 +131,8 @@ class EvidenceChatTest(unittest.IsolatedAsyncioTestCase):
         provider = RecordingProvider()
         service = ClinicalChatService(provider)
         with self.assertLogs("uvicorn.error", level="INFO") as logs:
-            evidence = service.find_evidence("급성 담낭염 수술 시기", StaticRetriever(self.found))
-            await collect(service.stream_prepared_snapshot(question="급성 담낭염 수술 시기", snapshot=SNAPSHOT, evidence=evidence))
+            evidence = search_evidence(StaticRetriever(self.found), "급성 담낭염 수술 시기", 3)
+            await collect(service.stream_prepared_snapshot(question="급성 담낭염 수술 시기", snapshot=SNAPSHOT, grounding=Grounding(evidence)))
         prompt = provider.requests[0].input
         self.assertIn("[최신화 근거 문단", prompt)
         self.assertIn("[근거 n: 출처명]", prompt)
@@ -148,8 +149,8 @@ class EvidenceChatTest(unittest.IsolatedAsyncioTestCase):
         provider = RecordingProvider()
         service = ClinicalChatService(provider)
         with self.assertLogs("uvicorn.error", level="WARNING"):
-            evidence = service.find_evidence("질문", StaticRetriever(fail=True))
-        answer = await collect(service.stream_prepared_snapshot(question="질문", snapshot=SNAPSHOT, evidence=evidence))
+            evidence = search_evidence(StaticRetriever(fail=True), "질문", 3)
+        answer = await collect(service.stream_prepared_snapshot(question="질문", snapshot=SNAPSHOT, grounding=Grounding(evidence)))
         self.assertEqual(answer, "부분 답변")
         self.assertNotIn("[최신화 근거 문단", provider.requests[0].input)
 

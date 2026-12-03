@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from ax_g_ai.services.clinical_recommendation.schema import DurAlert, DurProduct, MedicationAlerts
+
 # 답변을 그대로 쓸 수 없는 문제(호출자가 다시 요청한다).
 Problem = Literal["echo_only", "raw_json"]
 _RAW_JSON_START = ("{", "[", "`")
@@ -75,34 +77,30 @@ def fallback_answer(*, has_notice: bool) -> str:
     return "AI 답변을 만들지 못했습니다. 질문을 조금 바꾸거나 다시 시도해 주세요."
 
 
-def dur_notice(assessment: Mapping[str, Any] | None, *, prescribed: bool = True) -> str | None:
-    """규칙 평가의 DUR 점검 결과를 답변 끝에 붙일 고정 문장으로 만든다(DUR 점검 결과가 없으면 ``None``).
+def dur_notice(checked: MedicationAlerts | None, *, prescribed: bool = True) -> str | None:
+    """DUR 점검 결과를 답변 끝에 붙일 고정 문장으로 만든다(점검 결과가 없으면 ``None``).
 
     역할: 모델은 본문에서 DUR을 판단하지 않으므로(``prompts.clinical.DUR_RULE``) 이 블록이 DUR의 유일한 표시다. 경고마다
         유형(등급·조건)·제품·사유·비고를 한 줄로 쓰고, 경고가 없으면 없다고 쓴다. 경고가 없는 추가 예정 약과 DUR 점검에서
-        빠진 처방(목록에 없는 제품코드)도 한 줄씩 밝힌다. 앞에 빈 줄을 둔다.
+        빠진 처방(목록에 없는 제품코드)도 한 줄씩 밝힌다. 앞에 빈 줄을 둔다. 타입 있는 결과를 읽으므로 응답 모델의 필드
+        이름이 바뀌면 타입 검사가 잡는다(D-45).
     입력:
-        assessment: 평가 페이로드(``medication_alerts``를 읽는다).
+        checked: DUR 점검 결과(``Grounding.medication_alerts``).
         prescribed: EMR에 현재 처방이 있는지. 없으면 '현재 처방 경고 없음' 줄을 쓰지 않는다(점검한 처방이 없으므로).
     출력: 덧붙일 문자열 또는 ``None``(점검 결과가 없거나 밝힐 내용이 없을 때).
     """
-    checked = (assessment or {}).get("medication_alerts")
-    if not isinstance(checked, Mapping):
+    if checked is None:
         return None
-    alerts = [alert for alert in checked.get("alerts") or () if isinstance(alert, Mapping)]
-    lines = [_alert_line(alert) for alert in alerts]
-    flagged = {_name(product) for alert in alerts for product in alert.get("products") or () if isinstance(product, Mapping)}
-    proposed = [_name(drug) for drug in checked.get("proposed") or () if isinstance(drug, Mapping)]
+    lines = [_alert_line(alert) for alert in checked.alerts]
+    flagged = {_product_name(product) for alert in checked.alerts for product in alert.products}
+    proposed = [drug.name or drug.ingredient_name for drug in checked.proposed or ()]
     lines += [f"• 추가 예정 약 {name}: 현재 DUR 목록상 해당 경고 없음" for name in proposed if name and name not in flagged]
-    if not alerts and prescribed:
+    if not checked.alerts and prescribed:
         lines.insert(0, "• 현재 처방: DUR 목록상 해당 경고 없음")
-    lines += [f"• DUR 점검 제외(목록에 없는 제품코드): {_name(item)}" for item in checked.get("unmapped") or () if isinstance(item, Mapping)]
+    lines += [f"• DUR 점검 제외(목록에 없는 제품코드): {item.med_name or item.med_code or ''}" for item in checked.unmapped]
     if not lines:
         return None
     return "\n\n[처방 점검 — 심평원 DUR 목록]\n" + "\n".join(lines)
-
-
-_DATE_KEYS = ("prescriptionDate", "prescription_date", "startDate", "start_date", "orderDate", "order_date")
 
 
 def record_notice(snapshot: Mapping[str, Any]) -> str | None:
@@ -138,7 +136,7 @@ def _prescription(row: Mapping[str, Any]) -> str:
         parts.append(f"{_number(row['dosage'])}{row.get('unit') or ''}")
     if row.get("frequency") not in (None, ""):
         parts.append(f"1일 {_number(row['frequency'])}회")
-    date = next((row[key] for key in _DATE_KEYS if row.get(key) not in (None, "")), None)
+    date = row.get("prescription_date")  # EMR 변환이 처방일을 이 한 필드로 맞춘다(D-44)
     return " ".join(part for part in parts if part) + (f"(처방일 {str(date)[:10]})" if date else "(처방일 기록 없음)")
 
 
@@ -146,22 +144,21 @@ def _number(value: object) -> str:
     return f"{value:g}" if isinstance(value, float) else str(value)
 
 
-def _name(item: Mapping[str, Any]) -> str:
-    return str(item.get("med_name") or item.get("name") or item.get("ingredient_name") or item.get("med_code") or "")
+def _product_name(product: DurProduct) -> str:
+    return product.med_name or product.ingredient_name or product.med_code or ""
 
 
-def _alert_line(alert: Mapping[str, Any]) -> str:
-    qualifiers = [value for value in (alert.get("grade"), alert.get("category"), alert.get("age_condition")) if value]
-    if alert.get("status") == "possible":
-        qualifiers.append("임신 여부 확인 필요" if alert.get("type") == "임부금기" else "조건 확인 필요")
-    label = f"{alert.get('type')}({', '.join(qualifiers)})" if qualifiers else str(alert.get("type"))
-    names = [f"{_name(product)}{' (추가 시)' if product.get('proposed') else ''}"
-             for product in alert.get("products") or () if isinstance(product, Mapping)]
+def _alert_line(alert: DurAlert) -> str:
+    qualifiers = [value for value in (alert.grade, alert.category, alert.age_condition) if value]
+    if alert.status == "possible":
+        qualifiers.append("임신 여부 확인 필요" if alert.type == "임부금기" else "조건 확인 필요")
+    label = f"{alert.type}({', '.join(qualifiers)})" if qualifiers else alert.type
+    names = [f"{_product_name(product)}{' (추가 시)' if product.proposed else ''}" for product in alert.products]
     line = f"• {label}: {' + '.join(names)}"
-    if alert.get("detail"):
-        line += f" — {alert['detail']}"
-    if alert.get("condition_note"):
-        line += f" (비고: {alert['condition_note']})"
+    if alert.detail:
+        line += f" — {alert.detail}"
+    if alert.condition_note:
+        line += f" (비고: {alert.condition_note})"
     return line
 
 

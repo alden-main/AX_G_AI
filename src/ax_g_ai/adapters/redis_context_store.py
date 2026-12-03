@@ -19,7 +19,7 @@ import redis.asyncio as aioredis
 from redis.backoff import ConstantBackoff
 from redis.retry import Retry
 
-from ax_g_ai.errors import PatientContextNotReadyError, PatientContextUnavailableError
+from ax_g_ai.errors import PatientContextNotReadyError, PatientContextUnavailableError, PatientContextUnreadableError
 from ax_g_ai.services.patient_context_store import PreparedRawEmrContext, context_from_json, context_to_json
 
 logger = logging.getLogger("uvicorn.error")
@@ -100,7 +100,8 @@ class RedisPatientContextStore:
         출력: 저장된 ``PreparedRawEmrContext``.
         예외:
             PatientContextUnavailableError: Redis 오류.
-            PatientContextNotReadyError: 키가 없거나(만료 포함) 저장 형식을 읽을 수 없을 때.
+            PatientContextNotReadyError: 키가 없을 때(만료 포함).
+            PatientContextUnreadableError: 키는 있지만 저장 형식을 읽을 수 없을 때(다른 판·깨진 문서, D-44).
         """
         try:
             raw = await self._client.get(self._key(patient_id))
@@ -111,9 +112,10 @@ class RedisPatientContextStore:
         try:
             return context_from_json(raw)
         except (ValueError, KeyError, TypeError) as error:
-            # 다른 형식(예: 롤링 업데이트 중의 새 릴리스): 문맥을 다시 준비하도록 요청한다.
+            # 다른 형식(예: 저장 형식 판이 바뀐 업데이트 직후): 준비 안 됨으로 숨기지 않고 읽지 못했다고 바로 알린다.
+            # 키는 지우지 않는다(다음 준비 요청이 먼저 지운다).
             logger.warning("patient_context_unreadable error_type=%s", type(error).__name__)
-            raise PatientContextNotReadyError() from error
+            raise PatientContextUnreadableError() from error
 
     async def discard(self, patient_id: str) -> None:
         try:

@@ -14,7 +14,7 @@ from ax_g_ai.prompts.clinical import (
     mark_untimed_glucose,
     prompt_texts,
 )
-from ax_g_ai.prompts.data_labels import KEY_NAMES, RULE_KEYS, VALUE_NAMES, korean_view, prompt_data, render_rule
+from ax_g_ai.prompts.data_labels import RULE_NAMES, korean_view, render_rule
 from ax_g_ai.services.clinical_chat import ClinicalChatService
 from ax_g_ai.services.ports import OpenAIRequest
 from tests.sse import collect
@@ -27,22 +27,20 @@ ASSESSMENT = {
 }
 
 
-class RuleKeysTest(unittest.TestCase):
-    def test_every_rule_name_is_the_korean_name_of_its_english_key(self) -> None:
-        for name, key in RULE_KEYS.items():
-            values = {korean for names in VALUE_NAMES.values() for english, korean in names.items() if english == key}
-            self.assertTrue(KEY_NAMES.get(key) == name or name in values, f"{name} -> {key}")
-
-    def test_both_label_styles_render_every_marker(self) -> None:
-        for labels in ("korean", "english"):
-            for field in dataclasses.fields(prompt_texts(labels)):
-                self.assertNotIn("⟪", getattr(prompt_texts(labels), field.name), (labels, field.name))
+class RuleNamesTest(unittest.TestCase):
+    def test_every_marker_renders_as_a_known_korean_name(self) -> None:
+        for profile in ("compact", "capable"):
+            texts = prompt_texts(profile)
+            for field in dataclasses.fields(texts):
+                self.assertNotIn("⟪", getattr(texts, field.name), (profile, field.name))
+        self.assertIn("판정", RULE_NAMES)
+        self.assertEqual(render_rule("⟪판정⟫이 ⟪충족⟫"), "'판정'이 '충족'")
         with self.assertRaises(KeyError):
-            render_rule("⟪없는 이름⟫", "korean")
+            render_rule("⟪없는 이름⟫")
 
     def test_rule_texts_carry_no_realistic_example_values(self) -> None:
         # A small model copied the example "CrCl 29.1 mL/min" into an answer about a patient without creatinine.
-        texts = prompt_texts("korean")
+        texts = prompt_texts()
         rules = " ".join(getattr(texts, field.name) for field in dataclasses.fields(texts))
         for example in ("29.1", "92.8", "58 kg", "2026-05-12", "VA/DoD", "프레가발린", "어지럼증", "임신 아님"):
             self.assertNotIn(example, rules)
@@ -58,47 +56,30 @@ class LabelStyleTest(unittest.TestCase):
         self.assertNotIn("recorded_none", prompt)
         self.assertNotIn("x_y", prompt)  # internal keys are dropped
 
-    def test_english_style_keeps_data_keys_and_rule_names_in_english(self) -> None:
-        prompt = compose_recommendation_input(SNAPSHOT, ASSESSMENT, [], labels="english")
-        self.assertIn('"recorded_none":["처방"]', prompt)
-        self.assertIn('"status":"possible"', prompt)
-        self.assertIn("status이 met인 항목", prompt)
-        self.assertIn("dose_assessments는 말뭉치 용량 규칙을", prompt)
-        self.assertIn("medication_alerts는 현재 처방", prompt)
-        self.assertNotIn('"판정"', prompt)
-        self.assertNotIn("x_y", prompt)
-        self.assertEqual(prompt_data({"id": 1, "status": "met"}, "english"), {"status": "met"})
-        self.assertEqual(korean_view({"id": 1, "status": "met"}), {"판정": "충족"})
-        self.assertIn("영문 키·필드 이름", prompt_texts("english").instructions)
-        snapshot_prompt = compose_prepared_snapshot_question("처방은?", SNAPSHOT, labels="english")
-        self.assertIn("recorded_none에 있는 항목은", snapshot_prompt)
-
-    def test_runtime_setting_selects_the_style(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(RuntimeSettings.from_environment().prompt_data_labels, "korean")
+    def test_leftover_english_setting_is_ignored(self) -> None:
+        # R-F24: the English-key option was removed (2026-12-03); a value left in a server .env must not break startup.
         with patch.dict(os.environ, {"AX_G_PROMPT_DATA_LABELS": "english"}, clear=True):
-            self.assertEqual(RuntimeSettings.from_environment().prompt_data_labels, "english")
-        with patch.dict(os.environ, {"AX_G_PROMPT_DATA_LABELS": "japanese"}, clear=True), self.assertRaises(ConfigurationError):
-            RuntimeSettings.from_environment()
+            settings = RuntimeSettings.from_environment()
+        self.assertFalse(hasattr(settings, "prompt_data_labels"))
+        self.assertEqual(korean_view({"id": 1, "status": "met"}), {"판정": "충족"})
 
 
 class UndatedPrescriptionTest(unittest.TestCase):
     def test_undated_prescriptions_move_to_their_own_group(self) -> None:
         # A small model gave an undated prescription the latest measurement date, even with an explicit '기록 없음' value.
         summary = {"prescriptions": [
-            {"med_name": "A", "dosage": 20, "prescriptionDate": "2026-06-25"},
-            {"med_name": "B", "dosage": 500, "prescriptionDate": None},
+            {"med_name": "A", "dosage": 20, "prescription_date": "2026-06-25"},
+            {"med_name": "B", "dosage": 500, "prescription_date": None},
         ], "blood_pressure": []}
         marked = mark_undated_prescriptions(summary)
 
         self.assertEqual(list(marked), ["prescriptions", "undated_prescriptions", "blood_pressure"])
-        self.assertEqual(marked["prescriptions"], [{"med_name": "A", "dosage": 20, "prescriptionDate": "2026-06-25"}])
-        self.assertEqual(marked["undated_prescriptions"], [{"med_name": "B", "dosage": 500, "prescriptionDate": None}])
+        self.assertEqual(marked["prescriptions"], [{"med_name": "A", "dosage": 20, "prescription_date": "2026-06-25"}])
+        self.assertEqual(marked["undated_prescriptions"], [{"med_name": "B", "dosage": 500, "prescription_date": None}])
         self.assertEqual(len(summary["prescriptions"]), 2)  # input untouched
         prompt = compose_prepared_snapshot_question("SOAP로 정리해 주세요", summary)
         self.assertIn('"처방(처방일 기록 없음)":[{"약품명":"B"', prompt)
         self.assertIn("'처방(처방일 기록 없음)'의 약은", prompt)
-        self.assertIn('"undated_prescriptions":[', compose_recommendation_input(summary, {}, [], labels="english"))
         only_undated = mark_undated_prescriptions({"prescriptions": [{"med_name": "B"}]})
         self.assertEqual(only_undated, {"undated_prescriptions": [{"med_name": "B"}]})
         self.assertEqual(mark_undated_prescriptions(SNAPSHOT), SNAPSHOT)
@@ -124,12 +105,11 @@ class UntimedGlucoseTest(unittest.TestCase):
 
 class ModelProfileTest(unittest.TestCase):
     def test_profiles_differ_only_in_the_dur_rule(self) -> None:
-        compact, capable = prompt_texts("korean", "compact"), prompt_texts("korean", "capable")
-        self.assertEqual(compact, prompt_texts("korean"))
+        compact, capable = prompt_texts("compact"), prompt_texts("capable")
+        self.assertEqual(compact, prompt_texts())
         self.assertIn("직접 판단하지 마세요", compact.dur_rule)
         self.assertIn("임상적 의미", capable.dur_rule)
         self.assertIn("선택지마다 끝에 근거를 붙이세요", capable.dur_rule)
-        self.assertNotIn("⟪", prompt_texts("english", "capable").dur_rule)
         for field in dataclasses.fields(compact):
             if field.name != "dur_rule":
                 self.assertEqual(getattr(compact, field.name), getattr(capable, field.name), field.name)
@@ -156,19 +136,16 @@ class Recording:
 
 
 class ServiceLabelsTest(unittest.IsolatedAsyncioTestCase):
-    async def test_service_uses_the_configured_style_and_marks_the_prompt_version(self) -> None:
-        korean, english = Recording(), Recording()
-        await collect(ClinicalChatService(korean).stream_prepared_snapshot(question="처방은?", snapshot=SNAPSHOT))
-        await collect(ClinicalChatService(english, prompt_labels="english").stream_prepared_snapshot(question="처방은?", snapshot=SNAPSHOT))
-
-        self.assertIn('"기록상 없음"', korean.requests[0].input)
-        self.assertIn('"recorded_none"', english.requests[0].input)
-        self.assertEqual(english.requests[0].prompt_version, f"{korean.requests[0].prompt_version}-en")
-        self.assertEqual(english.requests[0].instructions, prompt_texts("english").instructions)
-
-        capable = Recording()
+    async def test_service_sends_korean_names_and_marks_only_the_profile_in_the_prompt_version(self) -> None:
+        compact, capable = Recording(), Recording()
+        await collect(ClinicalChatService(compact).stream_prepared_snapshot(question="처방은?", snapshot=SNAPSHOT))
         await collect(ClinicalChatService(capable, model_profile="capable").stream_prepared_snapshot(question="처방은?", snapshot=SNAPSHOT))
-        self.assertEqual(capable.requests[0].prompt_version, f"{korean.requests[0].prompt_version}-capable")
+
+        self.assertIn('"기록상 없음"', compact.requests[0].input)
+        self.assertNotIn('"recorded_none"', compact.requests[0].input)
+        self.assertEqual(compact.requests[0].instructions, prompt_texts().instructions)
+        self.assertNotIn("-en", compact.requests[0].prompt_version)
+        self.assertEqual(capable.requests[0].prompt_version, f"{compact.requests[0].prompt_version}-capable")
 
 
 if __name__ == "__main__":

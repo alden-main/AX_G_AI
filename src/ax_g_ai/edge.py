@@ -224,9 +224,14 @@ async def _paced(text: str, queue: asyncio.Queue[tuple[str, Any]], pacing: Strea
 
 
 async def _pump(start: Callable[[], AsyncIterator[str]], queue: asyncio.Queue[tuple[str, Any]]) -> None:
-    """Provider 스트림을 이 작업 안에서 끝까지 읽어 ``("delta", 텍스트)``·``("end", None)``·``("error", 예외)``로 큐에 넣는다."""
-    deltas = start()
+    """Provider 스트림을 이 작업 안에서 끝까지 읽어 ``("delta", 텍스트)``·``("end", None)``·``("error", 예외)``로 큐에 넣는다.
+
+    스트림을 시작하다 난 예외(``start()`` 자체의 실패)도 ``error``로 넣는다. 넣지 않으면 이 작업만 끝나고 ``_stream``이 큐를
+    영원히 기다려 요청이 응답 없이 멈춘다.
+    """
+    deltas: AsyncIterator[str] | None = None
     try:
+        deltas = start()
         async for delta in deltas:
             await queue.put(("delta", delta))
     except Exception as error:

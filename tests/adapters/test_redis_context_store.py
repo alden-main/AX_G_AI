@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from ax_g_ai.adapters.main_bridge import RawEmrPayloadMapper
 from ax_g_ai.api import create_app
-from ax_g_ai.errors import PatientContextNotReadyError
+from ax_g_ai.errors import PatientContextNotReadyError, PatientContextUnreadableError
 from ax_g_ai.services.clinical_chat import ClinicalChatService
 from ax_g_ai.services.clinical_evidence import InMemoryEvidenceIndex
 from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, StaticCorpus
@@ -34,6 +34,57 @@ class ContextCodecTest(unittest.TestCase):
     def test_other_format_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             context_from_json(b'{"v": 99}')
+        # Format 1 stored prescription dates under their EMR names; format 2 reads only ``prescription_date`` (D-44).
+        old = b'{"v": 1, "data": {"prescriptions": [{"med_name": "A", "prescriptionDate": "2026-09-01"}]}, "updated_at": "2026-09-01T00:00:00+00:00"}'
+        with self.assertRaises(ValueError):
+            context_from_json(old)
+
+
+class FakeRedis:
+    """Only ``get``/``aclose``: enough to check how the store reads what is already stored."""
+
+    def __init__(self, stored: bytes | None) -> None:
+        self.stored = stored
+
+    async def get(self, key: str) -> bytes | None:
+        return self.stored
+
+    async def aclose(self) -> None:
+        return None
+
+
+class UnreadableContextTest(unittest.TestCase):
+    """R-N22: a stored context that cannot be read is reported at once, not disguised as "not prepared"."""
+
+    def read(self, stored: bytes | None):
+        from ax_g_ai.adapters.redis_context_store import RedisPatientContextStore
+
+        store = RedisPatientContextStore(FakeRedis(stored), ttl_seconds=60)  # type: ignore[arg-type]
+        return asyncio.run(store.get("pid-1"))
+
+    def test_old_format_and_broken_documents_are_unreadable(self) -> None:
+        for stored in (b'{"v": 1, "data": {}, "updated_at": "2026-09-01T00:00:00+00:00"}', b'{"v": 2}', b"not json"):
+            with self.subTest(stored=stored), self.assertLogs("uvicorn.error", level="WARNING") as logs, \
+                    self.assertRaises(PatientContextUnreadableError):
+                self.read(stored)
+            self.assertIn("patient_context_unreadable", logs.output[0])
+            self.assertNotIn("pid-1", logs.output[0])
+
+    def test_a_missing_key_is_still_not_ready(self) -> None:
+        with self.assertRaises(PatientContextNotReadyError):
+            self.read(None)
+
+    def test_the_api_answers_404_unreadable_with_its_own_code(self) -> None:
+        from ax_g_ai.adapters.redis_context_store import RedisPatientContextStore
+
+        store = RedisPatientContextStore(FakeRedis(b'{"v": 1, "data": {}}'), ttl_seconds=60)  # type: ignore[arg-type]
+        service = ClinicalChatService(ScriptedProvider())
+        api = TestClient(create_app(service, RawEmrPayloadMapper(), store))
+        with self.assertLogs("uvicorn.error", level="WARNING"):
+            response = post_stream(api, "/internal/v1/clinical-chat", json={"patient_id": "pid-1", "question": "요약해줘"})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.json(), {"code": "PATIENT_CONTEXT_UNREADABLE",
+                                           "message": "저장된 환자 EMR 정보를 불러오지 못했습니다. 환자 EMR을 다시 준비해 주세요."})
 
 
 class RedisStartupWaitTest(unittest.TestCase):
@@ -104,7 +155,7 @@ class RedisContextStoreTest(unittest.TestCase):
         with self.assertRaises(PatientContextNotReadyError):
             self.run_async(scenario())
 
-    def test_unreadable_document_asks_for_a_new_prepare(self) -> None:
+    def test_unreadable_document_is_reported_as_unreadable(self) -> None:
         async def scenario():
             store = self.make()
             await store._client.set(store._key("pid-1"), b'{"v": 99}')
@@ -113,7 +164,7 @@ class RedisContextStoreTest(unittest.TestCase):
             finally:
                 await store.close()
 
-        with self.assertLogs("uvicorn.error", level="WARNING"), self.assertRaises(PatientContextNotReadyError):
+        with self.assertLogs("uvicorn.error", level="WARNING"), self.assertRaises(PatientContextUnreadableError):
             self.run_async(scenario())
 
     def test_two_app_instances_share_contexts_like_two_workers(self) -> None:

@@ -32,7 +32,6 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ax_g_ai.corpus.files import DEFAULT_EMBEDDING_MODEL
 from ax_g_ai.prompts.clinical import ModelProfile
-from ax_g_ai.prompts.data_labels import PromptLabels
 
 
 class ConfigurationError(ValueError):
@@ -245,9 +244,6 @@ class RuntimeSettings(_EnvironmentSettings):
         attributed_sources_only: 출처를 밝히면 쓸 수 있는 자료만 AI에 쓴다(기본 true). 켜면 (1) 근거·규칙의 모든 출처에
             라이선스(CC0·CC BY·퍼블릭 도메인)와 제목이 있어야 하고, (2) 출처·라이선스가 확인되지 않은 참조 DB
             (``reference_data_db_path``, 약품 효능·주의사항)를 쓰지 않으며, (3) 추천 의견에서 출처 없는 일반 의학 지식 제안을 막는다.
-        prompt_data_labels: AI에 보내는 데이터·규칙 문구의 항목 이름 표기. ``korean``(기본)은 한국어 이름('기록상 없음', '판정'),
-            ``english``는 영문 키(recorded_none, status)다. 영어로 학습한 자체 모델의 답변 정확도를 비교하는 실험용이며
-            API 응답의 키는 어느 쪽이든 바뀌지 않는다.
         model_profile: 모델 성능에 따른 프롬프트·답변 방식. ``compact``(기본, 작은 자체 모델)는 본문의 DUR 판단을 막고 DUR만 묻는
             질문을 서버가 DUR 점검 블록으로 답한다. ``capable``(GPT 등)은 같은 블록에 더해 본문에서 경고의 임상적 의미를 설명할 수 있고
             DUR만 묻는 질문도 모델이 답한다. 데이터 정리·DUR 판정·답변 점검·대체 응답은 같다.
@@ -285,7 +281,6 @@ class RuntimeSettings(_EnvironmentSettings):
     recommendation_max_evidence: int = Field(default=10, ge=1, le=20)
     recommendation_max_possible: int = Field(default=12, ge=1, le=50)
     attributed_sources_only: bool = True
-    prompt_data_labels: PromptLabels = "korean"
     model_profile: ModelProfile = "compact"
     clinical_doses_enabled: bool = False
     dur_enabled: bool = True

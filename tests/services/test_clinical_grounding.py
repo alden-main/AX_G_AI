@@ -8,24 +8,29 @@ from ax_g_ai.services.clinical_grounding import chat_grounding
 from ax_g_ai.services.patient_context_store import PreparedRawEmrContext
 from ax_g_ai.services.question_facts import is_record_lookup
 
+CHUNK = SimpleNamespace(chunk_id="c1", review_status="approved")
 
-class FakeService:
-    answers_dur_only_itself = True
+
+class FakeRetriever:
+    """Records the searched queries; finds one chunk when the query has one of ``found_on``."""
 
     def __init__(self, found_on=()):
         self.queries = []
+        self.limits = []
         self.found_on = found_on
 
-    def find_evidence(self, question, retriever=None):
+    def search(self, question, limit):
         self.queries.append(question)
-        return ("chunk",) if any(word in question for word in self.found_on) else ()
+        self.limits.append(limit)
+        return (CHUNK,) if any(word in question for word in self.found_on) else ()
 
 
 def context():
     return PreparedRawEmrContext(data={"diagnoses": [{"code": "M819", "name_ko": "골다공증"}]}, updated_at=datetime(2026, 11, 1, tzinfo=UTC))
 
 
-SNAPSHOT = SimpleNamespace(evidence=None, recommender=None)
+def snapshot(retriever):
+    return SimpleNamespace(evidence=retriever, recommender=None)
 
 
 class RecordLookupTest(unittest.TestCase):
@@ -43,19 +48,25 @@ class RecordLookupTest(unittest.TestCase):
 
 class ChatGroundingTest(unittest.TestCase):
     def test_record_lookup_does_not_search_general_evidence(self) -> None:
-        service = FakeService(found_on=("혈압",))
-        grounding = chat_grounding("혈압 기록이 있으면 최근 값을 알려 주세요.", context(), service, SNAPSHOT)
-        self.assertEqual(service.queries, [])
+        retriever = FakeRetriever(found_on=("혈압",))
+        grounding = chat_grounding("혈압 기록이 있으면 최근 값을 알려 주세요.", context(), snapshot(retriever), evidence_limit=3)
+        self.assertEqual(retriever.queries, [])
         self.assertEqual(grounding.evidence, ())
 
     def test_diagnosis_hint_only_for_recommendation_questions(self) -> None:
-        service = FakeService(found_on=("골다공증",))
-        chat_grounding("이 수치의 의미를 설명해 주세요.", context(), service, SNAPSHOT)
-        self.assertEqual(service.queries, ["이 수치의 의미를 설명해 주세요."])
-        service = FakeService(found_on=("골다공증",))
-        grounding = chat_grounding("추천 검사는?", context(), service, SNAPSHOT)
-        self.assertEqual(service.queries, ["추천 검사는?", "추천 검사는? 골다공증"])
-        self.assertEqual(grounding.evidence, ("chunk",))
+        retriever = FakeRetriever(found_on=("골다공증",))
+        chat_grounding("이 수치의 의미를 설명해 주세요.", context(), snapshot(retriever), evidence_limit=3)
+        self.assertEqual(retriever.queries, ["이 수치의 의미를 설명해 주세요."])
+        retriever = FakeRetriever(found_on=("골다공증",))
+        grounding = chat_grounding("추천 검사는?", context(), snapshot(retriever), evidence_limit=2)
+        self.assertEqual(retriever.queries, ["추천 검사는?", "추천 검사는? 골다공증"])
+        self.assertEqual(retriever.limits, [2, 2])  # the configured limit reaches the search (D-46)
+        self.assertEqual(grounding.evidence, (CHUNK,))
+
+    def test_dur_only_questions_do_not_search(self) -> None:
+        retriever = FakeRetriever(found_on=("DUR",))
+        chat_grounding("DUR 확인해줘", context(), snapshot(retriever), evidence_limit=3)
+        self.assertEqual(retriever.queries, [])
 
 
 if __name__ == "__main__":

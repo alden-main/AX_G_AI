@@ -21,8 +21,9 @@ from ax_g_ai.adapters.main_bridge import RawEmrPayloadMapper
 from ax_g_ai.adapters.provider import build_provider_client
 from ax_g_ai.adapters.sqlite_reference_lookup import SqliteReferenceLookup
 from ax_g_ai.adapters.telemetry import instrumentation_from_environment
-from ax_g_ai.api import StreamPacing, create_app
+from ax_g_ai.api import create_app
 from ax_g_ai.config import AISettings, ConfigurationError, RuntimeSettings
+from ax_g_ai.edge import StreamPacing
 from ax_g_ai.services.clinical_chat import ClinicalChatService
 from ax_g_ai.services.clinical_evidence import EvidenceRetriever, InMemoryEvidenceIndex
 from ax_g_ai.services.clinical_recommendation import ClinicalRecommender, RuleCorpus
@@ -64,8 +65,8 @@ def create_runtime_app() -> FastAPI:
     logger.info("api_profile profile=clinical stt=%s", runtime_settings.stt_provider if speech is not None else "none")
     return create_app(
         ClinicalChatService(
-            build_provider_client(ai_settings, instrumentation=instrumentation), lookup, evidence_limit=runtime_settings.evidence_max_chunks,
-            allow_general_knowledge=not runtime_settings.attributed_sources_only, prompt_labels=runtime_settings.prompt_data_labels,
+            build_provider_client(ai_settings, instrumentation=instrumentation), lookup,
+            allow_general_knowledge=not runtime_settings.attributed_sources_only,
             model_profile=runtime_settings.model_profile,
         ),
         RawEmrPayloadMapper(lookup),
@@ -74,6 +75,7 @@ def create_runtime_app() -> FastAPI:
         on_shutdown=closers,
         stream_pacing=_stream_pacing(runtime_settings),
         speech=speech,
+        evidence_limit=runtime_settings.evidence_max_chunks,
     )
 
 

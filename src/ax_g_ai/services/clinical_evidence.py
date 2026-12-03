@@ -1,8 +1,8 @@
 """의료진 질문에 인용할 최신화 말뭉치 근거 문단(``text_data/corpus/chunks.jsonl``)을 찾는 모듈.
 
 설계상 위치: 서비스 계층의 근거 검색(말뭉치 활용 1단계: 근거 조회와 인용만, 환자별 규칙 평가는 없음).
-``runtime``이 말뭉치 행으로 이 색인을 만들어 ``CorpusSnapshot.evidence``에 두고, ``ClinicalChatService.find_evidence``가
-검색한다. ``corpus_store.retriever``(DB 기반 검색기)는 이 색인으로 어휘·개념 점수를 매기고, 규칙 말뭉치
+``runtime``이 말뭉치 행으로 이 색인을 만들어 ``CorpusSnapshot.evidence``에 두고, ``clinical_grounding``이
+``search_evidence``로 검색한다(D-46). ``corpus_store.retriever``(DB 기반 검색기)는 이 색인으로 어휘·개념 점수를 매기고, 규칙 말뭉치
 (``clinical_recommendation``)는 ``EvidenceChunk``·``chunk_from_record``·``mark_superseded``와 지역 우선순위 함수를 쓴다.
 ``EvidenceRetriever``는 데이터베이스 기반(PostgreSQL 전문 검색 + pgvector) 검색기로 바꿔 끼우는 접점이다.
 

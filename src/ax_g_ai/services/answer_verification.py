@@ -50,7 +50,6 @@ _DIRECTIVE = re.compile(
     r"(?:중단|대체|교체|변경|감량|증량|처방|투여|복용)\s*(?:하세요|하십시오|해야\s*(?:합니다|한다)|하여야\s*합니다|이\s*필요합니다|가\s*필요합니다)"
 )
 _RECORD_SPLIT = re.compile(r"[,;/|)]|\.\s")
-_DATE_KEYS = ("prescriptionDate", "prescription_date", "startDate", "start_date", "orderDate", "order_date")
 
 OMISSION_NOTE = "(일부 내용은 EMR과 대조되지 않아 생략했습니다.)"
 
@@ -80,7 +79,8 @@ def build_facts(snapshot: Mapping[str, Any], *others: object) -> Facts:
                         if (value := _float(row.get("value"))) is not None and value not in timed)
     names: list[str] = []
     for row in snapshot.get("prescriptions") or ():
-        if isinstance(row, Mapping) and not any(row.get(key) not in (None, "") for key in _DATE_KEYS):
+        # 처방일은 EMR 변환(``main_bridge``)이 ``prescription_date`` 한 필드로 맞춘다(D-44).
+        if isinstance(row, Mapping) and row.get("prescription_date") in (None, ""):
             names.extend(_drug_stems(str(row.get("med_name") or "")))
     return Facts(dates, numbers, untimed, tuple(dict.fromkeys(name for name in names if len(name) >= 3)))
 

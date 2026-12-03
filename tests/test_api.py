@@ -13,7 +13,6 @@ from tests.sse import post_stream
 
 
 class Service:
-    answers_dur_only_itself = True
 
     def __init__(self) -> None:
         self.called = False
@@ -21,12 +20,7 @@ class Service:
         self.question = ""
         self.reference_record: str | None = None
 
-    def find_evidence(self, question: str, retriever=None) -> tuple:
-        return ()
-
-    async def stream_prepared_snapshot(
-        self, *, question: str, snapshot: object, reference_record: str | None = None, evidence=None, assessment=None
-    ):
+    async def stream_prepared_snapshot(self, *, question: str, snapshot: object, reference_record: str | None = None, grounding=None):
         self.called = True
         self.question = question
         self.reference_record = reference_record
@@ -123,6 +117,18 @@ class ClinicalChatApiTest(unittest.TestCase):
         self.assertIn('event: delta\ndata: {"text":"부분 답변"}', response.text)
         self.assertIn('event: error\ndata: {"code":"AI_PROVIDER_UNAVAILABLE"', response.text)
         self.assertNotIn("event: done", response.text)
+
+    def test_a_stream_that_cannot_start_fails_instead_of_hanging(self) -> None:
+        # Regression: an exception from starting the stream (not from iterating it) left the request waiting forever.
+        class BrokenService(Service):
+            def stream_prepared_snapshot(self, **kwargs):  # type: ignore[override]
+                raise TypeError("unexpected argument")
+
+        client = TestClient(create_app(BrokenService(), RawEmrPayloadMapper()), raise_server_exceptions=False)  # type: ignore[arg-type]
+        post_stream(client, "/internal/v1/patient-context", json={"patient_id": "pid-4356", "emr_payload": emr_payload()})
+        response = client.post("/internal/v1/clinical-chat/stream", json={"patient_id": "pid-4356", "question": "질문"})
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["code"], "INTERNAL_ERROR")
 
     def test_stream_prepare_makes_context_ready_before_the_summary_finishes(self) -> None:
         response = self.client.post("/internal/v1/patient-context/stream", json={"patient_id": "pid-4356", "emr_payload": emr_payload()})
@@ -310,7 +316,7 @@ class StreamPacingTest(unittest.TestCase):
 
     @staticmethod
     def paced(text: str, pacing, queued: int = 0) -> list[str]:
-        from ax_g_ai.api import _paced
+        from ax_g_ai.edge import _paced
 
         async def run() -> list[str]:
             queue: asyncio.Queue = asyncio.Queue()
@@ -321,7 +327,7 @@ class StreamPacingTest(unittest.TestCase):
         return asyncio.run(run())
 
     def test_splits_a_sentence_into_small_pieces_that_join_back(self) -> None:
-        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.edge import StreamPacing
 
         text = "최근 혈당은 120 mg/dL입니다.\n"
         pieces = self.paced(text, StreamPacing(4, 0.001))
@@ -329,13 +335,13 @@ class StreamPacingTest(unittest.TestCase):
         self.assertTrue(len(pieces) > 1 and all(len(piece) <= 4 for piece in pieces))
 
     def test_off_or_blank_text_is_sent_unchanged(self) -> None:
-        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.edge import StreamPacing
 
         self.assertEqual(self.paced("한 문장입니다. ", None), ["한 문장입니다. "])
         self.assertEqual(self.paced("\n\n", StreamPacing(4, 0.001)), ["\n\n"])
 
     def test_a_long_block_grows_its_pieces_to_finish_within_the_limit(self) -> None:
-        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.edge import StreamPacing
 
         block = "가" * 400  # DUR·기록 블록처럼 긴 서버 텍스트
         pieces = self.paced(block, StreamPacing(4, 0.025, max_seconds=0.05))
@@ -344,7 +350,7 @@ class StreamPacingTest(unittest.TestCase):
     def test_the_first_piece_does_not_wait_and_a_backlog_shortens_the_wait(self) -> None:
         from unittest.mock import AsyncMock, patch
 
-        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.edge import StreamPacing
 
         with patch("ax_g_ai.edge.asyncio.sleep", new=AsyncMock()) as sleep:
             self.paced("가나다라마바", StreamPacing(2, 0.03), queued=2)
@@ -353,7 +359,7 @@ class StreamPacingTest(unittest.TestCase):
     def test_sse_stream_sends_pieces_and_keeps_reading_the_provider_while_waiting(self) -> None:
         from time import perf_counter
 
-        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.edge import StreamPacing
 
         produced: dict[str, float] = {}
 
@@ -382,7 +388,7 @@ class StreamPacingTest(unittest.TestCase):
         self.assertLess(produced["second"] - produced["start"], elapsed / 3)
 
     def test_an_error_after_paced_text_still_ends_with_the_error_event(self) -> None:
-        from ax_g_ai.api import StreamPacing
+        from ax_g_ai.edge import StreamPacing
 
         class FailingService(Service):
             async def stream_prepared_snapshot(self, **_: object):
