@@ -50,27 +50,6 @@ class RecommendationUnavailableError(RuntimeError):
     """
 
 
-class OcrUnavailableError(RuntimeError):
-    """OCR이 설정되지 않았다(``AX_G_OCR_PROVIDER=none``).
-
-    역할: 일반 사용자 API에서 503 ``OCR_UNAVAILABLE``로 바뀐다(D-30).
-    """
-
-
-class OcrFailedError(RuntimeError):
-    """OCR 호출이 실패했거나 응답 형식이 예상과 다르다.
-
-    역할: 일반 사용자 API에서 502 ``OCR_FAILED``로 바뀐다. 메시지는 분류 문자열만 담는다(이미지·텍스트·비밀값 없음).
-    """
-
-
-class PrescriptionNotReadableError(ValueError):
-    """처방전 이미지에서 글자 또는 약·상병 코드를 하나도 읽지 못했다.
-
-    역할: 일반 사용자 API에서 422 ``PRESCRIPTION_NOT_READABLE``로 바뀐다(D-29).
-    """
-
-
 class SttUnavailableError(RuntimeError):
     """음성 인식이 꺼져 있거나(``AX_G_STT_PROVIDER=none``) 키가 없어 STT 클라이언트가 없다.
 

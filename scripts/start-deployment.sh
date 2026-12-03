@@ -4,18 +4,15 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 # openai: 외부 AI 제공자 / local: LLM_MODEL을 보고 vLLM·SGLang 중 하나를 고름 / vllm·sglang: 엔진 지정
 # --redis: 공유 문맥 저장소(compose.redis.yaml) / --observability: AI 호출 추적 화면 Phoenix(compose.observability.yaml)
-# --consumer: 일반 사용자 API(compose.consumer.yaml, 자체 모델이면 compose.consumer.<엔진>.yaml도)를 함께 띄움
-usage() { echo "사용법: $0 [openai|local|vllm|sglang] [--redis] [--observability] [--consumer]" >&2; exit 1; }
+usage() { echo "사용법: $0 [openai|local|vllm|sglang] [--redis] [--observability]" >&2; exit 1; }
 mode=${1:-openai}
 case "$mode" in openai|local|vllm|sglang) ;; *) usage ;; esac
 redis=0
 observability=0
-consumer=0
 for option in "${@:2}"; do
   case "$option" in
     --redis) redis=1 ;;
     --observability) observability=1 ;;
-    --consumer) consumer=1 ;;
     *) usage ;;
   esac
 done
@@ -113,14 +110,6 @@ if [[ $mode != openai ]]; then
 fi
 if [[ $redis == 1 ]]; then args+=(-f compose.redis.yaml); fi
 if [[ $observability == 1 ]]; then args+=(-f compose.observability.yaml); fi
-if [[ $consumer == 1 ]]; then
-  args+=(-f compose.consumer.yaml)
-  if [[ -n $engine ]]; then args+=(-f "compose.consumer.$engine.yaml"); fi
-  ocr=$(env_value AX_G_OCR_PROVIDER || true)
-  consumer_bind=$(env_value AX_G_CONSUMER_BIND || true)
-  consumer_port=$(env_value AX_G_CONSUMER_PORT || true)
-  printf '일반 사용자 API: %s:%s, 처방전 OCR=%s\n' "${consumer_bind:-127.0.0.1}" "${consumer_port:-8510}" "${ocr:-none(처방전 분석 꺼짐)}"
-fi
 
 # 압축파일에 들어 있는 외부 이미지(PostgreSQL, 임베딩 서버, SGLang)와 KURE-v1 모델을 쓴다(외부 접속 없이 기동).
 # SGLang 이미지는 크므로 SGLang으로 띄울 때만 적재한다.
@@ -164,7 +153,7 @@ docker compose "${args[@]}" ps -a
 api_port=$(env_value AX_G_PORT || true)
 printf '\n준비 상태 확인: curl --fail http://127.0.0.1:%s/ready\n로그: docker compose' "${api_port:-8500}"
 printf ' %q' "${args[@]}"
-printf ' logs --tail=100 ax-g-ai corpus-loader dur-loader%s%s\n' "${engine:+ $engine}" "$( [[ $consumer == 1 ]] && printf ' ax-g-consumer' )"
+printf ' logs --tail=100 ax-g-ai corpus-loader dur-loader%s\n' "${engine:+ $engine}"
 if [[ $observability == 1 ]]; then
   port=$(env_value PHOENIX_PORT || true)
   trace_content=$(env_value AI_TRACE_CONTENT | tr '[:upper:]' '[:lower:]' || true)

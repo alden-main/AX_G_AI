@@ -22,7 +22,7 @@ fi
 
 listing=$(tar -tzf "$bundle")
 for name in image.tar image-tag.txt compose.yaml compose.redis.yaml compose.vllm.yaml compose.sglang.yaml \
-            compose.observability.yaml compose.consumer.yaml compose.consumer.sglang.yaml compose.consumer.vllm.yaml \
+            compose.observability.yaml \
             .env.example start-deployment.sh docker/sglang-gravity/Dockerfile; do
   grep -qxF "ax-g-ai-deploy/$name" <<<"$listing" || fail "필수 파일 없음: $name"
 done

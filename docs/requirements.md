@@ -1,6 +1,6 @@
 # AX-G AI 요구사항 정의서
 
-> 기준: 2026-12-02, 커밋 `25af6cf`. 요구사항은 코드·테스트·계약 문서에서 확인한 동작이며 근거를 검증 열에 적었다.
+> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(R-N21). 요구사항은 코드·테스트·계약 문서에서 확인한 동작이며 근거를 검증 열에 적었다.
 > 설계는 [software_design.md](software_design.md)(`D-*`), 구현 Step과 남은 작업은 [implementation_plan.md](implementation_plan.md)(`P-*`)에 있다.
 > ID는 코드 주석이 참조하므로 바꾸지 않는다. 새 요구사항은 다음 번호로 추가한다.
 >
@@ -10,7 +10,7 @@
 
 | 상태 | 뜻 |
 |---|---|
-| 완료 | 코드와 자동 테스트에 반영됨(2026-12-03 `pytest` 434 통과·23 건너뜀, `ruff`·`mypy` 오류 0) |
+| 완료 | 코드와 자동 테스트에 반영됨(2026-12-03 일반 사용자 기능 제거 후 `pytest` 374 통과·22 건너뜀, `ruff`·`mypy` 오류 0) |
 | 완료 · 운영 확인 남음 | 코드는 끝났고, 실데이터·실제 외부 호출·서버 측정이 남음. 남은 일은 괄호의 `P-R*` |
 
 ## 1. 목적과 범위
@@ -19,9 +19,9 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 근거·규칙·DUR 목록으로 요약, 채팅 답변, 추천 의견(의심 진단·검사·협진·용량 참고·처방 점검)을 만드는 내부 API다.
 결과는 의료진 참고용이며 처방을 지시하지 않는다.
 
-같은 이미지를 `consumer` 프로필(R-F33)로 따로 띄우면 일반 사용자용 API가 된다. 처방전 이미지를 읽어 약·상병 코드를
-출처 있는 목록과 대조해 쉬운 말로 설명하고(R-F35~R-F40), 건강 질문에 출처가 확인된 근거로 답한다(R-F34). 두 프로필은
-같은 말뭉치·DUR·모델 서버를 공유하지만 프로세스·라우트·네트워크·비밀값은 섞이지 않는다(R-N16, R-N18).
+일반 사용자용 API(`consumer` 프로필: 건강 질의응답, 처방전 OCR 분석, 공개 약·상병 정보)는 2026-12-03 별도 프로젝트로
+옮기기로 결정해 이 저장소에서 제거했다(R-N21). 해당 요구사항 ID(R-F33~R-F40, R-N16~R-N18)는 다시 쓰지 않는다.
+마지막으로 그 코드가 있던 커밋은 `959233b`다.
 
 의료진은 질문을 키보드 대신 음성으로 할 수 있다(R-F41~R-F46, 2026-12-02 요청 변경). 음성 입력은 설정으로 켜고 끄는
 선택 기능이다. 이 API는 음성을 비식별화한 전사문으로만 돌려주고, 의사가 화면에서 전사문을 확인·수정한 뒤 Bridge가 기존
@@ -34,22 +34,21 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 - EMR 비식별 변환과 환자 문맥 보관(메모리 또는 Redis)
 - 임상 말뭉치 근거 인용, 규칙 평가(2단계), 용량 참고(3단계)
 - 심평원 DUR 목록 기반 처방 점검
-- 말뭉치·DUR·공개 약 정보 데이터의 오프라인 빌드·적재·버전 교체·롤백
+- 말뭉치·DUR 데이터의 오프라인 빌드·적재·버전 교체·롤백
 - 답변 안전 장치(앞부분 점검, 문장 검증, 서버 블록)와 출시 게이트
 - Linux Docker 배포(OpenAI 또는 자체 호스팅 vLLM·SGLang), 커밋별 로컬 배포 압축 파일
-- 일반 사용자 API 프로필(`consumer`): 건강 질의응답, 처방전 이미지 분석(OCR 경계 포함), 공개 약·상병 정보, 전용 compose 구성
 - 의료진 음성 질의 전사(`clinical` 프로필, 설정으로 켜고 끔): STT 경계(OpenAI 기본, OpenAI 호환 로컬 Whisper로 교체), 전사 후 결정적 정리와 전사문 비식별화, 배포 설정
 
 **Out of scope**
 
-- API 자체 인증·인가: 내부망 배치와 호출자(Bridge·앱 백엔드)가 맡는다(`tests/test_runtime_authentication.py`가 무인증 허용을 고정)
+- API 자체 인증·인가: 내부망 배치와 호출자(Bridge)가 맡는다(`tests/test_runtime_authentication.py`가 무인증 허용을 고정)
 - 대화 이력 저장(호출자가 이력을 보낸다), 영속 감사 저장소
 - 말뭉치 내용 작성·수정: YAML 원천(`text_data/`)과 `build_corpus.py`에서 한다. DB에서 직접 고치지 않는다
-- 의료진 화면, 일반 사용자 앱 화면·BFF
+- 의료진 화면
+- 일반 사용자 기능(건강 질의응답, 처방전 OCR 분석, 공개 약·상병 정보 적재·조회, 전용 배포 구성): 별도 프로젝트(2026-12-03 이관, R-N21)
 - 예전 ai_health의 다국어 응답·번역, SOAP·PDF 챗봇
-- 음성 입력 중 제외: 화자 분리(예전 ai_health는 LLM이 전사문을 추측으로 나눴다), 녹음 중 실시간·청크 전사(n-note 녹음 세션), 음성으로 답하기(TTS), 음성 질문을 받아 바로 답변까지 하는 결합 엔드포인트, 전사문 약품명 자동 교정, `consumer` 프로필 음성 입력(6절 확인 필요), 로컬 Whisper 서버 자체의 배포(별도 GPU 서버에서 운영자가 띄움), 키보드로 입력한 질문의 비식별화(Bridge 담당)
+- 음성 입력 중 제외: 화자 분리(예전 ai_health는 LLM이 전사문을 추측으로 나눴다), 녹음 중 실시간·청크 전사(n-note 녹음 세션), 음성으로 답하기(TTS), 음성 질문을 받아 바로 답변까지 하는 결합 엔드포인트, 전사문 약품명 자동 교정, 로컬 Whisper 서버 자체의 배포(별도 GPU 서버에서 운영자가 띄움), 키보드로 입력한 질문의 비식별화(Bridge 담당)
 - 음성·전사문 저장: 이 API는 음성과 전사문을 보관하지 않는다
-- 로컬 OCR 엔진: 엔진을 고르면 OCR 포트에 어댑터로 추가한다(6절 확인 필요)
 
 ## 2. 용어와 외부 계약
 
@@ -66,14 +65,10 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | DUR 점검 블록 | 서버가 DUR 판정 결과로 만든 고정 문장 `[처방 점검 — 심평원 DUR 목록]`. 모델이 쓰지 않는다 |
 | 문장 검증 | 답변을 문장 단위로 이 요청의 자료와 코드로 대조하는 사후 검사(R-F27) |
 | 출시 게이트 | 벤치마크 자동 지표가 하한선(`benchmarks/gates.json`)을 넘는지 보는 배포 전 검사(R-N12) |
-| API 프로필 | `AX_G_API_PROFILE`. `clinical`(기본, `/internal/v1/...`) / `consumer`(`/v1/consumer/...`). 한 프로세스는 한 프로필의 라우트만 올린다 |
-| OCR 경계 | 이미지 → 텍스트 포트(`OcrClient`). `openai`(배포 기본), `ncp_clova`, `none`(코드 기본, 꺼짐) |
-| 처방전 분석 결과 | OCR 텍스트에서 코드로 뽑은 약(9자리 제품코드)·상병(KCD) 목록, DUR 점검 결과, 공개 약 정보, 요약. OCR 원문은 담지 않는다 |
-| 공개 약·상병 데이터 | 심평원 약가마스터·상병마스터, 식약처 e약은요. PostgreSQL `drug_info` 스키마(R-F38) |
 | STT 경계 | 음성 → 텍스트 포트(`SpeechToTextClient`). `AX_G_STT_PROVIDER`: `none`(코드 기본, 꺼짐) / `openai`(OpenAI 전사 API) / `openai_compatible`(같은 API 형식의 로컬 Whisper 서버) |
 | 전사문 | STT 결과에서 알려진 환각 문구·반복 루프를 지우고(R-F43) 명시적 식별정보를 자리표시자로 바꾼(R-F46) 텍스트. 의사가 확인·수정하기 전의 입력 초안이며 이 API는 질문으로 쓰지 않는다 |
 
-외부 계약: [contracts/bridge-ai-api-spec.md](contracts/bridge-ai-api-spec.md)(임상 API), [contracts/consumer-api-spec.md](contracts/consumer-api-spec.md)(일반 사용자 API),
+외부 계약: [contracts/bridge-ai-api-spec.md](contracts/bridge-ai-api-spec.md)(임상 API),
 [assessment_schema.md](assessment_schema.md)(추천 `assessment` 필드, 코드에서 생성).
 
 ## 3. 기능 요구사항
@@ -115,18 +110,10 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-F31 | 자체 모델이 사고만으로 출력 한도를 다 써 답을 만들지 못하면 502 대신 같은 요청을 사고 없이 한 번 다시 보낸다 | 필수 | `tests/adapters/test_openai.py`. 서버 추천 30건 502 없음(2026-11-27) | 완료 |
 | R-F32 | 자체 모델(SGLang)은 사고 길이 상한(`AI_THINKING_BUDGET` 토큰)을 둘 수 있다. 상한에 이르면 사고를 닫고 답을 쓴다. 기본은 꺼짐이며 값은 벤치마크·게이트로 정한다 | 선택 | `tests/adapters/test_openai.py`, `tests/test_config.py` | 완료 · 운영 확인 남음(효과 측정 P-R14) |
 
-### 3.2 일반 사용자 API (`consumer` 프로필)
+### 3.2 일반 사용자 API — 이관됨
 
-| ID | 요구사항 | 우선순위 | 수용 기준 또는 검증 | 상태 |
-|---|---|---|---|---|
-| R-F33 | `AX_G_API_PROFILE`로 프로세스마다 프로필 하나를 고른다. `clinical`(기본)은 `/internal/v1/...`만, `consumer`는 `/v1/consumer/...`만 올리고 둘 다 `/health`·`/ready`를 둔다. `consumer`는 환자 문맥 저장소와 EMR 변환기를 만들지 않으며 `AX_G_PATIENT_CONTEXT_REDIS_URL`이 있으면 기동을 거부한다. fail-closed 앱도 고른 프로필의 라우트만 둔다 | 필수 | 다른 프로필 경로 404, 기본값은 기존 clinical 앱(`/ready` 불변). `tests/test_consumer_api.py`, `tests/test_config.py`, `tests/test_runtime.py` | 완료 |
-| R-F34 | `POST /v1/consumer/health-chat/stream`은 질문(최대 2,000자)과 선택 이력(최대 10턴·턴당 2,000자, `user`/`assistant`)에 답한다. 인용 게이트를 통과한 근거만 `meta.evidence`로 붙이고, 진단·처방 변경을 지시하지 않는 쉬운 한국어 답을 R-F26·R-F27과 같은 검사를 거쳐 보낸다. 이력은 저장하지 않는다 | 필수 | 허용되지 않은 필드 400, SSE `meta`→`delta`…→`done`, 처방 명령형 문장 제거. `tests/test_consumer_api.py`, `tests/services/test_consumer_health.py` | 완료(실제 모델 품질은 P-R15) |
-| R-F35 | `POST /v1/consumer/prescription-analysis/stream`은 처방전 이미지(JSON `image_base64`, JPEG·PNG, 기본 최대 10MB)와 선택 입력(나이·성별·임신)을 받아 OCR → 코드 추출·대조(R-F36) → DUR 점검 → 쉬운 설명 순으로 처리한다. `meta.prescription`에 분석 결과, `meta.evidence`에 근거를 싣고, 설명 끝에 인식 결과 블록과 DUR 블록을 붙인다. Provider에는 OCR 원문이 아니라 분석 결과만 보낸다 | 필수 | 형식·크기·서명 오류 400, OCR 꺼짐 `503 OCR_UNAVAILABLE`, OCR 실패 `502 OCR_FAILED`, 코드 없음 `422 PRESCRIPTION_NOT_READABLE`. `tests/test_consumer_api.py`, `tests/services/test_prescription.py` | 완료 |
-| R-F36 | 처방전 코드 추출과 대조는 결정적 규칙으로만 한다: 앞뒤가 숫자가 아닌 9자리 숫자는 약 후보, 영문 대문자 1자 + 숫자 2~4자리(소수점 허용)는 상병 후보(중복 제거, 약 30·상병 10개 상한). 약 후보는 DUR 제품표와 일치할 때만 `medicines`, 나머지는 `unmapped_codes`. 참조 SQLite는 `AX_G_ATTRIBUTED_SOURCES_ONLY=false`일 때만 보강에 쓴다. 모델 출력은 이 목록을 바꿀 수 없다 | 필수 | 13자리 주민번호·10~11자리 전화번호에서 약 코드를 뽑지 않음. `tests/services/test_prescription.py` | 완료 |
-| R-F37 | OCR은 포트(`OcrClient`) 뒤에 두고 `AX_G_OCR_PROVIDER`(`none` 코드 기본 / `openai` / `ncp_clova`)로 고른다. `openai`는 비전 모델(`AX_G_OCR_MODEL`, 기본 `gpt-5-mini`)에 글자를 그대로 옮겨 적게 하고(교정·추측 금지), 키는 `AX_G_OCR_SECRET` 또는 `OPENAI_API_KEY`. 키가 없으면 경고 후 OCR만 끈다. 이미지·OCR 원문은 디스크·로그·응답에 남기지 않는다. 제한 시간을 두고 재시도하지 않으며 비밀값을 로그·오류에 쓰지 않는다 | 필수 | `ncp_clova` 필수값 누락 시 기동 거부, `openai` 키 없음 → 503. 형식 오류·HTTP 오류·시간 초과·잘린 응답·거부 → `OcrFailedError`. `tests/adapters/test_ncp_ocr.py`, `tests/adapters/test_openai_ocr.py`, `tests/test_config.py` | 완료 · 운영 확인 남음(실제 호출·인식률 P-R15) |
-| R-F38 | 출처 있는 공개 약·상병 데이터(심평원 약가마스터 의약품표준코드·상병마스터 — 공공누리 제1유형, 식약처 e약은요 — 이용허락범위 제한 없음)를 PostgreSQL `drug_info` 스키마에 데이터셋 단위로 적재한다. 운영자가 원본을 `drug_info/`에 두면(e약은요는 받기 도구 제공) `ax-g-ai-build-drug-info`가 검증된 스냅샷을, `ax-g-ai-load-drug-info`가 적재·활성화를 한다. 원천 일부만 있어도 되고, 스냅샷이 없으면 적재기는 건너뛴다. 행마다 원천을 추적할 수 있다 | 필수 | 열 이름이 다르면 빌드 실패, 9자리 아닌 코드 제외 건수 보고, HTML 태그 제거, 내용 해시로 재적재 방지, 활성 전환은 한 트랜잭션. `tests/drug_info_store/` | 완료 · 운영 확인 남음(원본 미적재, P-R15) |
-| R-F39 | 처방전 분석은 확인한 약마다 R-F38 데이터(제품코드 → 품목기준코드 → e약은요)의 효능·사용법·주의사항·상호작용·부작용을, 상병에는 상병마스터 한글명을 붙인다. 출처 표시 전용 설정에서도 쓰며, 사용한 원천은 `meta.prescription.sources`, 약마다 `info_source`로 표시한다. AI 입력과 답변 검증 사실에도 같은 내용이 들어간다. e약은요에 없는 약은 이름·성분만 쓴다 | 필수 | 데이터 없을 때 기존 동작 유지. `tests/services/test_prescription.py`, `tests/services/test_drug_info.py`, `tests/test_consumer_api.py` | 완료 · 운영 확인 남음(실데이터 일치율 P-R15) |
-| R-F40 | 처방전 분석 요약은 서버가 데이터로 만든다: `meta.prescription.summary`(약마다 이름과 용도 한 줄 — e약은요 효능 첫 문장, 확인 못한 코드 수, DUR 경고 수·종류)를 `meta`로 먼저 보내고 `[처방전 인식 결과]` 블록의 약 줄에도 용도를 붙인다. 요약용 AI 추가 호출은 없고, 건강 질의응답에는 요약을 붙이지 않는다 | 필수 | 요약 항목이 분석 결과와 일치, 용도 없는 약은 용도 생략, AI 호출 1회. `tests/services/test_prescription.py`, `tests/test_consumer_api.py` | 완료 |
+R-F33~R-F40(API 프로필, 건강 질의응답, 처방전 분석, 코드 추출, OCR 경계, 공개 약·상병 데이터, 처방전 요약)은
+2026-12-03 별도 프로젝트로 옮겼다. 이 저장소에는 코드·테스트·설정이 없다(R-N21). 번호는 다시 쓰지 않는다.
 
 ### 3.3 의료진 음성 입력 (`clinical` 프로필, 선택 기능)
 
@@ -148,7 +135,7 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-N03 | 설정은 시작 시 검증하고 잘못되면 fail-closed 앱(오류만 응답)으로 뜬다. 오류 로그에는 필드명·사유만 쓴다 | 필수 | `tests/test_config.py`, `tests/test_runtime.py` | 완료 |
 | R-N04 | 함께 기동할 때 PostgreSQL·Redis 연결을 `AX_G_DEPENDENCY_STARTUP_WAIT_SECONDS` 동안 다시 시도하고, 실패하면 파일 말뭉치·메모리 저장소로 대체한다 | 필수 | `tests/adapters/test_redis_context_store.py`, `tests/test_runtime.py` | 완료 |
 | R-N05 | 의존 방향은 `corpus`·`jsonl` ← `services` ← `adapters`·저장소 ← `api`·`runtime` 한 방향이고, 오프라인 적재기는 요청 경로 코드를 import하지 않는다 | 필수 | `tests/test_architecture.py`, `mypy` 오류 0 | 완료 |
-| R-N06 | 결정적 규칙(인용 게이트, 규칙 평가, 용량 계산, DUR, 질문 사실, 처방전 코드 대조)은 코드로 판정하며 모델 출력이 바꿀 수 없다 | 필수 | 서비스 단위 테스트. 모델은 판정 결과를 받아 문장만 쓴다 | 완료 |
+| R-N06 | 결정적 규칙(인용 게이트, 규칙 평가, 용량 계산, DUR, 질문 사실)은 코드로 판정하며 모델 출력이 바꿀 수 없다 | 필수 | 서비스 단위 테스트. 모델은 판정 결과를 받아 문장만 쓴다 | 완료 |
 | R-N07 | 질문 문장은 내부망 임베딩 서버로만 보낸다. Provider로 가는 내용은 비식별 EMR과 Bridge가 관리하는 질문·메모뿐이다 | 필수 | `compose.yaml` 네트워크, [current_architecture.md](current_architecture.md) 보안 표 | 완료 |
 | R-N08 | Linux Docker 이미지로 배포하고 OpenAI·vLLM·SGLang 구성과 선택 Redis·다중 워커·추적을 compose로 고른다. 추적 본문 기록(`AI_TRACE_CONTENT`)은 셸 값으로 켜며 기본 false | 필수 | [linux_docker_build.md](linux_docker_build.md), `docker compose … config` | 완료 |
 | R-N09 | 화면·응답에 미검수·참고용 경고 문구를 넣지 않고 출처로 근거를 밝힌다. `review_status`는 데이터로만 둔다 | 필수 | `tests/services/test_clinical_evidence.py`, `tests/services/test_assessment_schema.py` | 완료 |
@@ -158,11 +145,9 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-N13 | Provider 호출마다 작업 이름별 사용량(입력·출력 토큰, 있으면 사고 토큰)을 본문 없이 로그로 남긴다(`provider_usage`) | 필수 | `tests/adapters/test_openai.py` | 완료 |
 | R-N14 | 답변 스트림은 검증을 통과한 텍스트를 작은 조각으로 나눠 일정 간격으로 보낸다(`AX_G_STREAM_CHUNK_CHARS` 기본 4자, `AX_G_STREAM_CHUNK_INTERVAL_MS` 기본 25ms, 0자면 끔). 검증 전 텍스트는 보내지 않고, 간격 중에도 생성·검증은 계속된다. 첫 조각은 기다리지 않고, 한 텍스트의 분할 시간은 1초 이하이며, 쌓이면 간격을 줄인다. SSE 형식은 바꾸지 않는다 | 필수 | 이어 붙인 답변·`done`·`error`가 끔과 같음. `tests/test_api.py`, `tests/test_config.py` | 완료(Bridge 공유는 P-R11) |
 | R-N15 | 개발 PC에서 배포 대상 경로를 바꾼 커밋마다 그 커밋 내용 그대로(미커밋 변경 제외) 배포 압축 파일을 로컬에 만든다. 외부로 올리지 않고, 백그라운드로 하나씩 빌드하며, 최근 N개(기본 3)만 남긴다. 끌 수 있다 | 선택(설치한 PC만) | 파일명에 커밋 SHA, `.sha256` 동봉, `verify-deployment.sh` 통과. 작은 구성 빌드 확인(2026-11-30) | 완료 |
-| R-N16 | `consumer` 프로필은 별도 compose 서비스(`compose.consumer.yaml`, 같은 이미지)로 띄운다. 전용 네트워크(`consumer-ingress`·`consumer-egress`·`consumer-inference`·`consumer-data`)에만 연결해 임상 API·Redis·Bridge와 경로가 없게 하고, `env_file` 없이 필요한 비밀값만 넘긴다. 호스트 포트 기본 바인딩은 `127.0.0.1` | 필수 | `tests/test_compose_consumer.py`, `docker compose -f compose.yaml -f compose.consumer.yaml config` | 완료 |
-| R-N17 | `consumer`의 개인정보 최소화: Provider에는 질문·이력·분석 결과·근거만 보내고 OCR 원문은 보내지 않는다. 로그에는 이미지·OCR 원문·코드·질문 없이 건수·소요 시간·오류 종류·토큰 수만 남긴다. 검증 실패도 입력 값 없이 위치·유형만 남긴다 | 필수 | `tests/test_consumer_api.py`, `tests/services/test_consumer_health.py` | 완료 |
-| R-N18 | `consumer` 모듈(`consumer_api`, `services/consumer_health`, `services/prescription`, `prompts/consumer`)은 EMR 변환기·환자 문맥 저장소·임상 채팅·임상 API 모듈을 import하지 않는다. 공용 SSE 전송(`edge`)과 검증 답변 스트림(`services/answer_stream`)은 임상 API 동작을 바꾸지 않는다 | 필수 | `tests/test_architecture.py`, 전체 회귀 | 완료 |
 | R-N19 | 음성 입력의 개인정보 최소화: 음성·전사문은 디스크·로그·추적 본문에 쓰지 않고, 응답에는 비식별화한 전사문만 담는다. 로그는 엔진·모델·음성 바이트 수·소요 시간·글자 수·지운 수·오류 분류만 남긴다(`stt_usage`, `stt_failed`). 엔진 요청은 제한 시간(`AX_G_STT_TIMEOUT_SECONDS`, 기본 30초)을 두고 재시도하지 않는다. `AX_G_STT_REQUIRE_LOCAL=true`이면 `openai` 설정을 기동 거부한다 | 필수 | 로그·예외 메시지에 전사문·키 없음, 로컬 강제 + `openai` → fail-closed. `tests/adapters/test_openai_stt.py`, `tests/test_transcription_api.py`, `tests/test_config.py` | 완료 |
 | R-N20 | STT가 꺼져 있으면 기존 임상 API의 동작과 응답은 그대로다(`/ready`에 `stt: disabled` 필드만 추가). STT 서비스 모듈은 EMR 변환기·환자 문맥 저장소·답변 생성 모듈을 import하지 않으며 STT 엔진 장애가 다른 엔드포인트에 영향을 주지 않는다 | 필수 | 전체 회귀, `tests/test_architecture.py` | 완료 |
+| R-N21 | 이 저장소는 임상 API만 제공한다. 일반 사용자 라우트(`/v1/consumer/...`), 처방전 OCR 어댑터, 공개 약·상병 데이터 적재·조회 코드와 명령, 전용 compose 파일, 스냅샷 폴더를 두지 않는다. `AX_G_API_PROFILE`은 `clinical`만 받고 다른 값(예전 `consumer`)이면 fail-closed 앱으로 뜬다 — 예전 consumer 배포 파일이 새 이미지로 임상 API를 일반 사용자 포트에 여는 것을 막기 위해서다. `AX_G_OCR_*`·`AX_G_DRUG_INFO_*`는 읽지 않는다. PostgreSQL `drug_info` 스키마와 데이터는 지우지 않는다(6절 승인 필요). R-F33~R-F40, R-N16~R-N18은 이관(3.2절) | 필수 | `AX_G_API_PROFILE=consumer` → `ConfigurationError`, 공개 경로 집합에 `/v1/consumer/*` 없음. `tests/test_config.py`, `tests/test_api.py`, `tests/test_architecture.py`, `docker compose -f compose.yaml config`, 저장소 검색 | 완료 |
 
 ## 5. AI·확률적 기능의 평가 기준
 
@@ -172,8 +157,6 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | 채팅·추천 문장 | 판정 결과·근거 → 한국어 답변, `[근거 n]` | 문장 검증, 게이트(채팅 언급 ≥ 95%, 추천 DUR·임신 자동 대조 100%), 4개 질문 반복 실험 | 자동 지표 합격. 사람 판정·judge **확인 필요** |
 | 메모 소견 추출 | `clinical_note` → 알려진 소견 키만 | 모르는 키 무시, 명시 `findings` 우선 | 추출 정확도 기준 **확인 필요** |
 | 근거 검색 | 질문 → 상위 근거(하한 적용) | 285문단 말뭉치에서 하한·가중치 보정(2026-11-10, [clinical_corpus_postgres.md](clinical_corpus_postgres.md)) | 질문 평가 세트 확대 필요(P-R08) |
-| 일반 사용자 답변 | 질문·이력·근거 → 쉬운 답 / 분석 결과 → 약·상병 설명 | 문장 검증, 앞부분 점검, 서버 블록 | 평가셋·합격 기준 없음, 게이트 대상 아님 **확인 필요**(P-R15) |
-| OCR | 처방전 이미지 → 텍스트 | 코드 추출·대조는 결정적(R-F36). 비전 모델이 숫자를 "교정"하거나 지어낼 수 있으므로 DUR 표에 있는 코드만 약으로 쓴다 | 표본 이미지로 엔진별 코드 인식률 측정 **확인 필요**(P-R15) |
 | STT | 의사 음성 질의 → 전사문(R-F41~R-F45) | 정리는 결정적(R-F43). 오인식 방어는 의사가 전사문을 확인·수정한 뒤 보내는 흐름이다(Bridge 화면). 평가셋: 합성 또는 동의받은 음성 + 참조 전사문. 지표: 문자 오류율(CER), 약품명·검사 약어 재현율, 숫자·단위 일치율, 무음 클립 환각 발생 수, 지연 시간. 엔진(OpenAI·로컬 Whisper)과 문맥 힌트를 같은 평가셋으로 비교 | 평가셋·합격 기준 **확인 필요**(P-R16). 미달 시 엔진·힌트를 기본값으로 채택하지 않는다 |
 
 ## 6. 가정, 확인 필요, 승인 필요
@@ -181,13 +164,8 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | 구분 | 항목 |
 |---|---|
 | 가정 | Bridge가 호출자 인증·인가, 같은 환자 준비 요청의 직렬화, 질문·메모의 식별정보 관리를 맡는다 |
-| 가정 | `consumer` API는 앱 백엔드만 호출하며, 백엔드가 사용자 인증·인가·요청 제한과 이력 관리를 맡는다 |
-| 가정 | `/health`는 프로세스 응답만, `/ready`는 AI 설정·Redis·말뭉치 DB(consumer는 OCR·공개 약 데이터 포함)를 보고하되 Provider 실제 연결은 확인하지 않는다(`tests/test_readiness.py`) |
-| 가정 | e약은요는 주로 일반의약품이라 전문의약품은 효능 정보가 없을 수 있다. 의약품 제품 허가정보 추가는 후속 검토(P-R15) |
-| 사실 | 처방전 OCR 엔진은 OpenAI 비전 모델(사용자 결정 2026-12-01). 엔진은 고정하지 않는다(NCP 어댑터 유지) |
-| 사실 | 약 정보·상병명 원천은 약가마스터·상병마스터·e약은요(사용자 결정 2026-12-01). 이용 조건은 공공데이터포털 상세 페이지에서 확인 |
-| 사실 | 처방전 요약은 데이터 요약을 `meta`로 먼저 보내고 AI 요약 호출은 하지 않는다(사용자 결정 2026-12-01) |
-| 사실 | 처방전 이미지의 외부 OCR 전송은 예전 서비스에서 처리하던 것이라 승인된 것으로 간주(2026-12-01). 엔진을 바꾸면 다시 확인(One-way) |
+| 가정 | `/health`는 프로세스 응답만, `/ready`는 AI 설정·Redis·말뭉치 DB·STT 설정을 보고하되 Provider 실제 연결은 확인하지 않는다(`tests/test_readiness.py`) |
+| 사실 | 일반 사용자 기능은 별도 프로젝트로 관리하고 이 저장소에서 제거한다(사용자 결정 2026-12-03). 새 프로젝트는 커밋 `959233b`의 파일을 가져간다 |
 | 확인 필요 | DUR 이름 매칭의 같은 성분 표기 21개·염 단어·제외 단어 — 약사 검토([dur_name_matching_review.md](dur_name_matching_review.md) 7절, P-R02) |
 | 확인 필요 | 노인주의 기준 나이(65세)의 공고 원문 대조(P-R03), DUR 용량주의·투여기간주의 원본 파일 확보(P-R04) |
 | 확인 필요 | 말뭉치 규칙·문단 전부 `draft` — 의료진 검수 일정(P-R05) |
@@ -197,9 +175,6 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | 확인 필요 | `capable` 프로필의 OpenAI 경로 품질(OpenAI 키 사용 불가로 미측정, P-R12) |
 | 확인 필요 | 문장 검증의 오탐·미탐률. 179개 답변으로 보정했고 생략 안내 비율을 게이트 `warn`으로 추적 |
 | 확인 필요 | OpenAI 계정의 데이터 보관 조건(ZDR 계약 여부). 요청에는 `store=false`를 넣는다 |
-| 확인 필요 | 일반 사용자 설명에 출처 없는 일반 의학 지식을 허용할지(현재 `AX_G_ATTRIBUTED_SOURCES_ONLY` 정책을 따름) |
-| 확인 필요 | 약가마스터 `제품코드(개정후)`와 처방전·DUR 9자리 코드의 일치율(실제 파일로 확인). e약은요 문장은 "임의 가공 금지"에 맞춰 태그 제거 외에 고치지 않는다 |
-| 확인 필요 | `consumer` 답변·OCR 평가셋과 합격 기준(5절) |
 | 사실 | 음성 입력은 설정으로 켜고 끄는 선택 기능이고, STT는 OpenAI API를 쓰되 로컬 Whisper로 교체할 수 있어야 한다(사용자 요청 2026-12-02) |
 | 가정 | Bridge(의료진 화면)가 녹음·전사문 표시·수정과 확인 뒤 기존 채팅·추천 API 호출을 맡는다. 이 API는 전사문을 질문으로 자동 전달하지 않는다 |
 | 가정 | 로컬 Whisper는 OpenAI 전사 API(`/v1/audio/transcriptions`) 형식을 제공하는 서버(vLLM 등)로 띄운다. 서버 버전별 지원 음성 형식(특히 브라우저 `webm`/opus)이 GPU 서버에서 그대로 전사되는지 **확인 필요**(안 되면 Bridge 녹음 형식을 `wav`·`ogg`로 바꾸거나 ffmpeg가 있는 서버를 쓰고, 그래도 안 되면 R-F45 재개) |
@@ -207,15 +182,14 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | 사실 | 음성 인식 경로만 이 API가 전사문을 비식별화한다(R-F46). 키보드 질문은 지금처럼 Bridge가 관리한다(사용자 결정 2026-12-03). 규칙 기반이라 문맥 없이 말한 이름("철수가 열이 나요")은 가리지 못하며, 의사 확인 단계가 마지막 방어선이다 |
 | 사실 | 로컬 Whisper는 별도 GPU 서버에서, OpenAI STT는 GPU 없는 API 서버에서 쓴다. 개발 PC에는 GPU가 없다(사용자 결정 2026-12-03) |
 | 사실 | 로컬 Whisper용 전처리(R-F45)는 이 API에 넣지 않고 보류한다(사용자 결정 2026-12-03) |
-| 확인 필요 | `consumer` 프로필(일반 사용자)에도 음성 입력을 열지 여부. 설계는 엔진 경계·서비스를 프로필과 무관하게 두어 라우트만 추가하면 되게 한다 |
 | 확인 필요 | Bridge가 JSON base64 대신 multipart 업로드를 요구하는지. multipart는 새 패키지(`python-multipart`)가 필요하다 |
 | 확인 필요 | 로컬 Whisper 서버 종류·모델(GPU 서버), STT 평가셋과 합격 기준(5절, P-R16) |
 | 승인 필요 | 사고 길이 상한용 SGLang `--enable-custom-logit-processor`: 요청의 처리기를 역직렬화하므로 SGLang이 내부망에만 있고 호스트 포트가 없는 구성에서만 켠다(보안 검토, Two-way) |
 | 승인 필요 | 출시 게이트 기준값(`benchmarks/gates.json`) 완화: 품질 책임자 승인, 변경 이력과 함께(Two-way) |
 | 승인 필요 | 실제 PHI를 외부 Provider로 보내기 전 개인정보·보안 승인(기관 개인정보·보안 담당, One-way) |
 | 승인 필요 | 운영 전환 시 API 인증·감사 저장소·Redis TLS([current_architecture.md](current_architecture.md) 마지막 절) |
-| 승인 필요 | `consumer` API 공개 방식(호스트 포트·인증 헤더·TLS)과 DB 읽기 전용 계정 분리(Two-way) |
 | 사실 | 의사 음성의 OpenAI 전송(`AX_G_STT_PROVIDER=openai`)은 설정으로 켜고 끄는 선택 기능이므로 구현을 먼저 한다(사용자 결정 2026-12-03). 켜면 비식별화 전 원본 음성(환자 이름 발화 가능)이 외부로 나가며 보낸 음성은 되돌릴 수 없다(One-way). 운영에서 켜는 시점은 운영자가 정하고, 끄기는 `none`(Two-way) |
+| 승인 필요 | PostgreSQL `drug_info` 스키마 삭제(`DROP SCHEMA drug_info`)와 운영 중인 `ax-g-consumer` 컨테이너 중지: 새 프로젝트가 데이터와 서비스를 넘겨받은 뒤에만, 백업 후(One-way). 이번 변경은 코드만 지운다 |
 | 승인 필요 | OpenAI 전사 API 비용(분 단위 과금)과 로컬 Whisper GPU 자원 |
 
 ## 7. 추적성
@@ -254,14 +228,6 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-F30 | D-02, D-10 | P-26, P-R14 | `tests/test_config.py` |
 | R-F31 | D-05 | P-29 | `tests/adapters/test_openai.py` |
 | R-F32 | D-05, D-18 | P-30, P-R14 | `tests/adapters/test_openai.py`, `tests/test_config.py` |
-| R-F33 | D-02, D-26 | P-35, P-38 | `tests/test_consumer_api.py`, `tests/test_config.py`, `tests/test_runtime.py` |
-| R-F34 | D-27, D-28, D-32 | P-36, P-38 | `tests/test_consumer_api.py`, `tests/services/test_consumer_health.py` |
-| R-F35 | D-27, D-29, D-30 | P-37, P-38 | `tests/test_consumer_api.py`, `tests/services/test_prescription.py` |
-| R-F36 | D-29 | P-37 | `tests/services/test_prescription.py` |
-| R-F37 | D-02, D-30 | P-34, P-38, P-41, P-R15 | `tests/adapters/test_ncp_ocr.py`, `tests/adapters/test_openai_ocr.py`, `tests/test_config.py` |
-| R-F38 | D-33 | P-42, P-43, P-R15 | `tests/drug_info_store/` |
-| R-F39 | D-29, D-34 | P-44, P-R15 | `tests/services/test_drug_info.py`, `tests/services/test_prescription.py` |
-| R-F40 | D-35 | P-45 | `tests/services/test_prescription.py`, `tests/test_consumer_api.py` |
 | R-F41 | D-02, D-36, D-41 | P-47, P-48, P-51, P-R16 | `tests/test_config.py`, `tests/adapters/test_openai_stt.py`, `tests/test_transcription_api.py` |
 | R-F42 | D-37 | P-47, P-50 | `tests/test_transcription_api.py` |
 | R-F43 | D-38 | P-49, P-50 | `tests/services/test_speech.py` |
@@ -273,7 +239,7 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-N03 | D-02 | P-02 | `tests/test_config.py`, `tests/test_runtime.py` |
 | R-N04 | D-02, D-04 | P-02, P-04 | `tests/test_runtime.py` |
 | R-N05 | D-17 | P-01, P-R01 | `tests/test_architecture.py` |
-| R-N06 | D-07, D-10, D-11, D-12, D-29 | P-08, P-09, P-10, P-37 | 서비스 단위 테스트 |
+| R-N06 | D-07, D-10, D-11, D-12 | P-08, P-09, P-10 | 서비스 단위 테스트 |
 | R-N07 | D-08, D-18 | P-15 | compose 구성 검토 |
 | R-N08 | D-18 | P-15, P-27 | 배포 문서 절차, `docker compose … config` |
 | R-N09 | D-08, D-10 | P-07, P-08 | `tests/services/test_assessment_schema.py` |
@@ -283,8 +249,6 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-N13 | D-05 | P-25 | `tests/adapters/test_openai.py` |
 | R-N14 | D-01, D-02, D-24 | P-31, P-R11 | `tests/test_api.py`, `tests/test_config.py` |
 | R-N15 | D-18, D-25 | P-32 | 수동: 훅 설치 후 커밋 → `dist/bundles/` |
-| R-N16 | D-31 | P-39 | `tests/test_compose_consumer.py` |
-| R-N17 | D-27, D-28, D-29 | P-36, P-37, P-38 | `tests/test_consumer_api.py`, `tests/services/test_consumer_health.py` |
-| R-N18 | D-26, D-32 | P-33, P-35 | `tests/test_architecture.py`, 전체 회귀 |
 | R-N19 | D-36, D-37, D-41 | P-47, P-48, P-50, P-51 | `tests/adapters/test_openai_stt.py`, `tests/test_transcription_api.py`, `tests/test_config.py` |
 | R-N20 | D-17, D-37 | P-50, P-53 | `tests/test_architecture.py`, 전체 회귀 |
+| R-N21 | D-02, D-17, D-43 | P-54 | `tests/test_config.py`, `tests/test_api.py`, `tests/test_architecture.py` |

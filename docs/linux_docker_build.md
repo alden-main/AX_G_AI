@@ -310,46 +310,7 @@ docker compose -f compose.yaml -f compose.observability.yaml up -d --no-build
 docker compose -f compose.yaml -f compose.observability.yaml logs --tail=100 phoenix
 ```
 
-### 7. 선택 사항: 일반 사용자 API(`consumer` 프로필)
-
-같은 이미지를 `AX_G_API_PROFILE=consumer`로 한 번 더 띄워 앱 백엔드용 API(건강 질의응답·처방전 분석, 명세 [contracts/consumer-api-spec.md](contracts/consumer-api-spec.md))를 연다. 배포 스크립트는 `--consumer`로 켠다(`./start-deployment.sh local --consumer`). 자체 모델이면 엔진에 맞는 `compose.consumer.<sglang|vllm>.yaml`도 스크립트가 고른다.
-
-```bash
-# 수동: OpenAI 구성
-docker compose -f compose.yaml -f compose.consumer.yaml up -d --no-build
-# 수동: SGLang 구성
-docker compose -f compose.yaml -f compose.sglang.yaml -f compose.consumer.yaml -f compose.consumer.sglang.yaml up -d --no-build
-curl --fail http://127.0.0.1:8510/ready
-```
-
-- 경계: `ax-g-consumer`는 `consumer-ingress`·`consumer-egress`·`consumer-inference`·`consumer-data` 네트워크에만 붙는다. 임상 API(`ax-g-ai`)·Redis·Bridge와 같은 네트워크가 없어 서로 접속할 수 없다. 임베딩 서버·DB·자체 모델 서버에는 consumer 네트워크가 더해진다.
-- 비밀값: `.env` 전체를 넘기지 않고 `OPENAI_API_KEY`·`CORPUS_DB_PASSWORD`(DB URL)·`AX_G_OCR_SECRET`만 이름으로 넘긴다. `AX_G_PATIENT_CONTEXT_REDIS_URL`이 들어가면 기동을 거부한다(fail-closed).
-- 포트: 기본 `127.0.0.1:8510`(`AX_G_CONSUMER_BIND`·`AX_G_CONSUMER_PORT`). 인증이 없으므로 다른 서버에 열 때는 앞단에서 TLS·인증·요청 제한을 둔다(승인 대상).
-- OCR: compose 기본은 `AX_G_OCR_PROVIDER=openai`(OpenAI 비전 모델 `AX_G_OCR_MODEL`, 기본 `gpt-5-mini`)다. 키는 `AX_G_OCR_SECRET`, 비어 있으면 `OPENAI_API_KEY`를 쓰므로 자체 모델(`sglang`·`vllm`) 모드에서도 `.env`에 `OPENAI_API_KEY`가 있으면 OCR이 켜진다. 키가 없으면 `ocr_unavailable provider=openai reason=no_api_key` 경고와 함께 처방전 분석만 503이다(질의응답은 동작, `/ready`의 `ocr: not_configured`). 처방전 이미지(실명·주민번호 포함)가 OpenAI로 나간다. 다른 엔진: `ncp_clova`(`AX_G_OCR_URL`, `AX_G_OCR_SECRET` 필수), `none`(끔), OpenAI 호환 비전 엔진은 `openai` + `AX_G_OCR_URL`(API 기준 주소).
-- 로그: `consumer_prescription_analyzed medicines=… unmapped=… diseases=… alerts=… ocr_ms=…`, `ocr_usage provider=openai input_tokens=… output_tokens=…`(코드·원문 없음). 끄기: `docker compose <같은 -f 조합> stop ax-g-consumer`.
-
-#### 공개 약·상병 데이터(처방전 설명용, 선택)
-
-처방전 분석은 이 데이터가 있으면 약마다 효능·사용법·주의사항·상호작용·부작용과 상병 한글명, 용도 요약을 붙인다. 없으면 DUR 목록의 제품명·성분명만 쓴다. 원본은 개발 PC에서 받아 스냅샷으로 만든 뒤 이미지에 넣는다(원본 폴더 `drug_info/`는 저장소·이미지에 넣지 않는다).
-
-| 원천 | 받는 곳 | 이용 조건 | 파일 |
-|---|---|---|---|
-| 심평원 약가마스터 의약품표준코드 | [공공데이터포털 15067462](https://www.data.go.kr/data/15067462/fileData.do) → 다운로드(CSV) | 공공누리 제1유형(출처표시) | `drug_info/`에 그대로 둔다 |
-| 심평원 상병마스터 | [공공데이터포털 15067467](https://www.data.go.kr/data/15067467/fileData.do) → 다운로드(CSV) | 공공누리 제1유형(출처표시) | `drug_info/`에 그대로 둔다 |
-| 식약처 의약품개요정보(e약은요) | [공공데이터포털 15075057](https://www.data.go.kr/data/15075057/openapi.do) 활용신청 → 일반 인증키(Decoding) | 이용허락범위 제한 없음 | 아래 받기 명령으로 `drug_info/easy_drug.jsonl` |
-
-```bash
-# 개발 PC(프로젝트 루트). 파일 이름은 상관없다(헤더로 판별, UTF-8·cp949 모두 읽음). 세 가지 중 일부만 있어도 된다.
-MFDS_SERVICE_KEY='<일반 인증키(Decoding)>' uv run ax-g-ai-fetch-easy-drug --output drug_info/easy_drug.jsonl
-uv run ax-g-ai-build-drug-info --input drug_info --output data/drug_info --replace
-# 출력의 "제외" 줄: 9자리가 아닌 제품코드, 품목기준코드가 여럿인 제품코드 등. 이후 이미지를 다시 빌드·배포한다.
-```
-
-- 적재: `--consumer` 기동 시 일회성 `drug-info-loader`가 `drug_info` 스키마에 적재·활성화하고, 끝난 뒤 `ax-g-consumer`가 기동하며 한 번 읽는다(`drug_info_loaded … easy_drug=…` 로그, `/ready`의 `drug_info`). 스냅샷이 없으면 `drug_info snapshot not found; skipped`로 끝나고 기존처럼 동작한다.
-- 새 데이터는 `ax-g-consumer` 재기동 때 반영된다. 롤백: `docker compose <같은 -f 조합> run --rm drug-info-loader --activate <dataset_id>` 후 `ax-g-consumer` 재기동. 끄기: `AX_G_DRUG_INFO_ENABLED=false`.
-- 확인할 점: 빌드 뒤 처방전의 9자리 코드가 약가마스터 `제품코드(개정후)`와 맞는지 실제 처방전 몇 건으로 확인한다(맞지 않으면 설명 정보 없이 이름·성분만 나온다). e약은요는 주로 일반의약품이라 전문의약품은 설명이 없을 수 있다.
-
-### 8. 선택 사항: 의료진 음성 입력(STT)
+### 7. 선택 사항: 의료진 음성 입력(STT)
 
 임상 API의 `POST /internal/v1/transcriptions`(명세 [contracts/bridge-ai-api-spec.md](contracts/bridge-ai-api-spec.md) "음성 질의 전사")는 의사 음성을 비식별화한 전사문으로 돌려준다. 기본은 꺼짐(`AX_G_STT_PROVIDER=none`, 전사 API 503)이며 다른 엔드포인트에는 영향이 없다. 켜고 끄는 값은 셸 또는 서버의 `.env`에 두고 `ax-g-ai`만 다시 만든다.
 

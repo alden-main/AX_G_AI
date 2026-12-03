@@ -159,7 +159,7 @@ def evidence_payload(chunks: Sequence[EvidenceChunk]) -> list[dict[str, object]]
 
 
 def search_evidence(retriever: EvidenceRetriever | None, question: str, limit: int) -> tuple[EvidenceChunk, ...]:
-    """``question``에 인용할 근거를 ``retriever``(요청의 말뭉치 스냅샷)에서 찾는다(D-32, 임상·일반 사용자 공용).
+    """``question``에 인용할 근거를 ``retriever``(요청의 말뭉치 스냅샷)에서 찾는다(D-32).
 
     역할: ``limit``개까지 검색하고, 검색 실패는 경고 로그만 남기고 빈 결과로 넘긴다(근거는 선택 사항).
         로그에는 문단 id와 미검수 개수만 남긴다.

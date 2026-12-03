@@ -6,8 +6,8 @@
 역할: 환자 문맥 준비, EMR 1회 요약, 임상 채팅, 추천 의견(SSE ``/stream``)과 ``/health``·``/ready``, 추천 소견 목록,
 선택 기능인 의료진 음성 질의 전사(JSON, D-37)를 제공한다. Bridge가 스트리밍만 쓰므로 JSON 응답 엔드포인트는 두지 않는다. 모든 엔드포인트는 ``async``다. Provider 응답을 기다리는 동안 스레드를 점유하지 않으므로
 동시 요청 수가 스레드풀 크기(기본 40)에 묶이지 않고, ``/health``도 지연되지 않는다.
-도메인 예외는 아래 ``_ERROR_RESPONSES``의 예외 처리기에서 안전한 오류 코드로 바뀐다. 요청 로그·오류 처리·SSE 전송은 일반 사용자
-API와 함께 쓰는 ``edge``에 있다(D-26). ``StreamPacing``·``_paced``는 기존 import 경로를 위해 다시 내보낸다.
+도메인 예외는 아래 ``_ERROR_RESPONSES``의 예외 처리기에서 안전한 오류 코드로 바뀐다. 요청 로그·오류 처리·SSE 전송은
+``edge``에 있다(D-26). ``StreamPacing``·``_paced``는 기존 import 경로를 위해 다시 내보낸다.
 """
 
 from __future__ import annotations

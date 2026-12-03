@@ -14,7 +14,6 @@ import httpx
 from fastapi.testclient import TestClient
 
 from ax_g_ai.api import create_app
-from ax_g_ai.consumer_api import create_consumer_app
 from ax_g_ai.errors import SttFailedError
 from ax_g_ai.services.ports import SpeechText
 from ax_g_ai.services.speech import SpeechTranscriber
@@ -104,10 +103,6 @@ class TranscriptionApiTest(unittest.TestCase):
             ready = http.get("/ready")
         self.assertEqual(ready.json()["stt"], "configured")
         self.assertEqual(ready.json()["status"], "not_ready")  # AI 설정이 없으므로(음성 입력과 무관)
-
-    def test_consumer_profile_has_no_transcription_route(self) -> None:
-        with TestClient(create_consumer_app()) as http:
-            self.assertEqual(http.post(PATH, json=body()).status_code, 404)
 
 
 class RuntimeSpeechAssemblyTest(unittest.TestCase):

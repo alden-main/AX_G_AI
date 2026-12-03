@@ -1,4 +1,4 @@
-"""환경 설정으로 API 런타임(임상 Bridge API 또는 일반 사용자 API, ``AX_G_API_PROFILE``)을 조립한다.
+"""환경 설정으로 임상 Bridge API 런타임을 조립한다.
 
 설계상 위치: 조립(composition root) 계층. ``ax-g-ai`` 명령과 Uvicorn 팩토리(``ax_g_ai.runtime:create_runtime_app``)가
 호출하며, 설정·어댑터·서비스를 묶어 ``api.create_app``에 넘긴다.
@@ -23,17 +23,14 @@ from ax_g_ai.adapters.sqlite_reference_lookup import SqliteReferenceLookup
 from ax_g_ai.adapters.telemetry import instrumentation_from_environment
 from ax_g_ai.api import StreamPacing, create_app
 from ax_g_ai.config import AISettings, ConfigurationError, RuntimeSettings
-from ax_g_ai.consumer_api import create_consumer_app
 from ax_g_ai.services.clinical_chat import ClinicalChatService
 from ax_g_ai.services.clinical_evidence import EvidenceRetriever, InMemoryEvidenceIndex
 from ax_g_ai.services.clinical_recommendation import ClinicalRecommender, RuleCorpus
 from ax_g_ai.services.clinical_recommendation import read_rows as read_corpus_rows
-from ax_g_ai.services.consumer_health import ConsumerHealthService
 from ax_g_ai.services.corpus_snapshot import CorpusSnapshot, CorpusSource, StaticCorpus
-from ax_g_ai.services.drug_info import DrugInfo
 from ax_g_ai.services.emr_mapping import SiteCodeMap
 from ax_g_ai.services.patient_context_store import ContextStore, PatientContextStore
-from ax_g_ai.services.ports import OcrClient, SpeechToTextClient
+from ax_g_ai.services.ports import SpeechToTextClient
 from ax_g_ai.services.speech import SpeechTranscriber
 
 logger = logging.getLogger("uvicorn.error")
@@ -54,16 +51,12 @@ def create_runtime_app() -> FastAPI:
     except ConfigurationError as error:
         # 메시지에는 필드 이름과 사유만 있고 설정값은 없다.
         logger.warning("runtime_configuration_invalid reason=%s", error)
-        # 설정을 읽지 못해도 고른 프로필의 라우트만 둔다(D-26). 일반 사용자 프로세스가 임상 라우트를 올리지 않게 한다.
-        if os.getenv("AX_G_API_PROFILE", "").strip() == "consumer":
-            return create_consumer_app()
+        # 예전 일반 사용자 배포(AX_G_API_PROFILE=consumer)도 여기로 온다. 서비스 없는 앱이라 임상 API가 열리지 않는다(D-43).
         return create_app()
     lookup = _reference_lookup(runtime_settings)
     corpus = _corpus_source(runtime_settings)
     instrumentation = instrumentation_from_environment(include_content=ai_settings.trace_content)
     logger.info("ai_tracing enabled=%s content=%s", instrumentation is not None, instrumentation is not None and ai_settings.trace_content)
-    if runtime_settings.api_profile == "consumer":
-        return _consumer_app(ai_settings, runtime_settings, lookup, corpus, instrumentation)
     speech = _speech_transcriber(runtime_settings)
     closers: list[Callable[[], object]] = [corpus.close]
     if speech is not None:
@@ -92,75 +85,6 @@ def _reference_lookup(settings: RuntimeSettings) -> SqliteReferenceLookup | None
         logger.warning("reference_data_disabled reason=attributed_sources_only")
         database_path = None
     return None if database_path is None else SqliteReferenceLookup(database_path)
-
-
-def _consumer_app(
-    ai_settings: AISettings, settings: RuntimeSettings, lookup: SqliteReferenceLookup | None, corpus: CorpusSource, instrumentation,
-) -> FastAPI:
-    """일반 사용자 프로필 앱(D-26·D-27): EMR 변환기·환자 문맥 저장소·임상 채팅 서비스를 만들지 않는다."""
-    ocr = _ocr_client(settings)
-    closers: list[Callable[[], object]] = [corpus.close]
-    if ocr is not None:
-        closers.append(ocr.aclose)
-    logger.info("api_profile profile=consumer ocr=%s reference_data=%s", settings.ocr_provider if ocr is not None else "none", lookup is not None)
-    return create_consumer_app(
-        ConsumerHealthService(
-            build_provider_client(ai_settings, instrumentation=instrumentation), lookup, evidence_limit=settings.evidence_max_chunks,
-            allow_general_knowledge=not settings.attributed_sources_only, drug_info=_drug_info(settings),
-        ),
-        ocr, corpus=corpus, on_shutdown=closers, stream_pacing=_stream_pacing(settings), max_image_bytes=settings.ocr_max_image_bytes,
-    )
-
-
-def _drug_info(settings: RuntimeSettings) -> DrugInfo | None:
-    """공개 약·상병 데이터(D-34)를 기동 때 한 번 읽는다. 꺼져 있거나 DB·데이터셋이 없으면 경고 후 ``None``(이름·성분만 쓴다)."""
-    if not settings.drug_info_enabled:
-        return None
-    if settings.corpus_database_url is None:
-        logger.warning("drug_info_unavailable reason=no_database_url")
-        return None
-    import psycopg
-
-    from ax_g_ai.drug_info_store.reader import DrugInfoUnavailableError, read_active_drug_info
-
-    try:
-        drug_info = read_active_drug_info(settings.corpus_database_url.get_secret_value())
-    except DrugInfoUnavailableError as error:
-        logger.warning("drug_info_unavailable reason=%s", error)
-        return None
-    except psycopg.Error as error:
-        logger.warning("drug_info_unavailable reason=%s", type(error).__name__)
-        return None
-    counts = drug_info.counts()
-    logger.info("drug_info_loaded dataset_id=%s product_item=%d easy_drug=%d disease=%d", drug_info.dataset_id,
-                counts["product_item"], counts["easy_drug"], counts["disease"])
-    return drug_info
-
-
-def _ocr_client(settings: RuntimeSettings) -> OcrClient | None:
-    """처방전 OCR 클라이언트(D-30). ``none``이거나 ``openai`` 키가 없으면 만들지 않는다(처방전 분석 503)."""
-    if settings.ocr_provider == "openai":
-        return _openai_ocr_client(settings)
-    if settings.ocr_provider != "ncp_clova":
-        return None
-    from ax_g_ai.adapters.ncp_ocr import NcpClovaOcrClient
-
-    # 설정 검증(``_profile_boundaries``)이 URL·비밀값이 있음을 보장한다.
-    return NcpClovaOcrClient(
-        settings.ocr_url or "", settings.ocr_secret.get_secret_value() if settings.ocr_secret else "",
-        timeout_seconds=settings.ocr_timeout_seconds,
-    )
-
-
-def _openai_ocr_client(settings: RuntimeSettings) -> OcrClient | None:
-    """OpenAI OCR 클라이언트. 키는 ``AX_G_OCR_SECRET``, 없으면 ``OPENAI_API_KEY``(자체 모델 모드에서도 OCR은 OpenAI를 쓸 수 있다)."""
-    api_key = settings.ocr_secret.get_secret_value() if settings.ocr_secret else os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        logger.warning("ocr_unavailable provider=openai reason=no_api_key")
-        return None
-    from ax_g_ai.adapters.openai_ocr import OpenAIOcrClient
-
-    return OpenAIOcrClient(api_key, settings.ocr_model, base_url=settings.ocr_url, timeout_seconds=settings.ocr_timeout_seconds)
 
 
 def _speech_transcriber(settings: RuntimeSettings) -> SpeechTranscriber | None:

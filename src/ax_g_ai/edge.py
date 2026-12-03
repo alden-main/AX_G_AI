@@ -1,7 +1,7 @@
-"""두 API 프로필(임상·일반 사용자)이 함께 쓰는 HTTP 경계: 요청 로그, 오류 응답, SSE 전송(D-26).
+"""HTTP 경계 공용 부분: 요청 로그, 오류 응답, SSE 전송(D-26).
 
-설계상 위치: HTTP 계층의 공용 모듈. ``api.create_app``(임상, ``/internal/v1/``)과 ``consumer_api.create_consumer_app``
-(일반 사용자, ``/v1/consumer/``)이 ``install_edge``와 ``_stream``을 쓴다. 이 모듈은 어느 프로필의 서비스·저장소도 import하지 않는다.
+설계상 위치: HTTP 계층의 공용 모듈. ``api.create_app``(임상, ``/internal/v1/``)이 ``install_edge``와 ``_stream``을 쓴다.
+이 모듈은 서비스·저장소를 import하지 않는다(일반 사용자 API와 함께 쓰려고 분리했고, 그 API는 별도 프로젝트로 옮겼다 — D-43).
 
 역할: 요청 ID와 실패 로그(요청 본문 없음), 검증 실패 → 400 ``INVALID_REQUEST``(입력 값 없이 위치·유형만 로그), 도메인 예외 →
 고정 오류 코드, ``/health``, Provider 스트림을 SSE ``meta``/``delta``/``done``/``error``로 보내는 전송과 출력 속도 조절(D-24).

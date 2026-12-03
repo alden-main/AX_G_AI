@@ -131,11 +131,6 @@ class ClinicalRecommender:
         return len(self._corpus)
 
     @property
-    def dur(self) -> DurChecker | None:
-        """이 추천기에 붙은 심평원 DUR 점검기(없으면 ``None``). 일반 사용자 처방전 분석(D-29)이 같은 스냅샷의 DUR을 쓴다."""
-        return self._dur
-
-    @property
     def unreviewed_count(self) -> int:
         return self._corpus.unreviewed_count
 

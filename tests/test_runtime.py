@@ -49,6 +49,8 @@ class RuntimeAssemblyTest(TestCase):
         for environment in (
             {},
             {"OPENAI_API_KEY": "test-key", "AX_G_REFERENCE_DATA_DB_PATH": "/nonexistent/reference.sqlite"},
+            # R-N21: 예전 일반 사용자 배포 파일이 새 이미지를 띄워도 임상 API가 열리지 않는다.
+            {"OPENAI_API_KEY": "test-key", "AX_G_API_PROFILE": "consumer"},
         ):
             with self.subTest(environment=environment), patch.dict(os.environ, environment, clear=True):
                 with self.assertLogs("uvicorn.error", level="WARNING") as logs:

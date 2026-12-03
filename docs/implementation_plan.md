@@ -1,7 +1,7 @@
 # AX-G AI 구현 계획서
 
-> 기준: 2026-12-02, 커밋 `25af6cf`. 요구사항(`R-*`)은 [requirements.md](requirements.md), 설계 결정(`D-*`)은 [software_design.md](software_design.md)를 따른다.
-> 2절은 구현이 끝난 Step(`P-01`~`P-46`)을 의존성 순서로 정리한 것이고(완료일은 git 이력·작업 기록 기준), 3절은 남은 작업(`P-R*`)이다.
+> 기준: 2026-12-03, 커밋 `959233b` + 일반 사용자 기능 이관(P-54). 요구사항(`R-*`)은 [requirements.md](requirements.md), 설계 결정(`D-*`)은 [software_design.md](software_design.md)를 따른다.
+> 2절은 구현이 끝난 Step(`P-01`~`P-32`, 이관한 `P-33`~`P-46`)을 의존성 순서로 정리한 것이고(완료일은 git 이력·작업 기록 기준), 3절은 남은 작업(`P-R*`)이다.
 > P-ID는 코드 주석이 참조하므로 바꾸지 않는다.
 >
 > **변경 절차**: 구현을 추가·변경할 때는 ① `requirements.md` → ② `software_design.md` → ③ 이 문서를 먼저 고치고,
@@ -11,19 +11,20 @@
 
 | 상태 | Step |
 |---|---|
-| **완료** | P-01~P-51, P-53(음성 입력은 2026-12-03), P-R01(mypy 정리), P-R07(검사값 추이 변수), P-R09(문서 불일치 정리), P-R10(배포 후 검증, 게이트 합격) |
-| **완료 · 운영 확인 남음** | P-48·P-51(실제 OpenAI·GPU 서버 STT 호출·인식 품질 — P-R16), P-41(OpenAI OCR 실제 호출·인식률), P-42·P-43·P-44(공개 약 원본 미적재·코드 일치율), P-30(사고 길이 상한 효과) — 남은 일은 P-R14·P-R15·P-R16 |
+| **완료** | P-01~P-32, P-47~P-51, P-53(음성 입력은 2026-12-03), P-54(일반 사용자 기능 제거, 2026-12-03), P-R01(mypy 정리), P-R07(검사값 추이 변수), P-R09(문서 불일치 정리), P-R10(배포 후 검증, 게이트 합격) |
+| **완료 · 운영 확인 남음** | P-48·P-51(실제 OpenAI·GPU 서버 STT 호출·인식 품질 — P-R16), P-30(사고 길이 상한 효과) — 남은 일은 P-R14·P-R16 |
+| **이관(별도 프로젝트)** | P-33~P-46(일반 사용자 프로필·처방전 OCR·공개 약 정보), P-R15 — 2.4절 |
 | **진행 중** | P-R14(추천 지연 실험 — 1·2단계 완료, 3단계 부분), P-R13(속도 개선 후보 — 사고 길이 상한은 P-30으로 구현) |
-| **미착수(외부 입력 대기)** | P-R02 약사 검토, P-R03 공고 원문, P-R04 원본 파일, P-R05 의료진 검수, P-R06 병원 코드표, P-R08 평가 기준, P-R11 Bridge 공유, P-R12 OpenAI 키·비용, P-R15 승인·원본, P-R16 STT 평가셋 |
+| **미착수(외부 입력 대기)** | P-R02 약사 검토, P-R03 공고 원문, P-R04 원본 파일, P-R05 의료진 검수, P-R06 병원 코드표, P-R08 평가 기준, P-R11 Bridge 공유, P-R12 OpenAI 키·비용, P-R16 STT 평가셋 |
 | **보류** | P-52 음성 전처리(3.4절, 재개 조건은 D-40) |
 
-검증 현황(2026-12-03, 음성 입력 후): `pytest` 434 통과·23 건너뜀(Redis·DB 없음), `ruff check src tests benchmarks` 오류 0, `mypy` 오류 0(78개 파일), `docker compose -f compose.yaml config` 통과.
+검증 현황(2026-12-03, 일반 사용자 기능 제거 후): `pytest` 374 통과·22 건너뜀(Redis·DB 없음), `ruff check src tests benchmarks` 오류 0, `mypy` 오류 0(65개 파일), `docker compose -f compose.yaml config` 통과. 테스트 수가 줄어든 것은 지운 일반 사용자 테스트 때문이다.
 
 ## 1. 파일별 구현 범위
 
 | 영역 | 실제 경로 | 내용 |
 |---|---|---|
-| 진입·조립 | `src/ax_g_ai/api.py`, `consumer_api.py`, `edge.py`, `runtime.py`, `config.py`, `errors.py` | 프로필별 라우트·응답 모델, 공용 미들웨어·오류·SSE(속도 조절), 설정 검증, 의존성 조립 |
+| 진입·조립 | `src/ax_g_ai/api.py`, `edge.py`, `runtime.py`, `config.py`, `errors.py` | 라우트·응답 모델, 공용 미들웨어·오류·SSE(속도 조절), 설정 검증, 의존성 조립 |
 | PHI 경계 | `adapters/main_bridge.py`, `services/deidentified_snapshot.py` | 허용 목록 변환, 식별자 제거 |
 | Provider | `services/ports.py`, `adapters/openai.py`, `adapters/provider.py`, `adapters/telemetry.py` | Provider 포트, Pydantic AI 구현, 추적 |
 | 문맥 저장소 | `services/patient_context_store.py`, `adapters/redis_context_store.py` | 메모리·Redis |
@@ -33,11 +34,9 @@
 | DUR | `services/dur_check.py`, `dur_store/` | 점검, 스냅샷 빌드·적재·읽기 |
 | 말뭉치 저장소 | `corpus_store/`, `pg_release.py`, `services/corpus_snapshot.py` | 적재, 하이브리드 검색, 라이브 교체, 마이그레이션 |
 | 참조 DB | `reference_data.py`, `adapters/sqlite_reference_lookup.py` | Pickle → SQLite, 질문 참조 |
-| 일반 사용자 | `services/consumer_health.py`, `prescription.py`, `drug_info.py`, `prompts/consumer.py`, `adapters/openai_ocr.py`, `adapters/ncp_ocr.py` | 건강 질의응답, 처방전 분석·요약, 공개 약 정보, OCR |
-| 공개 약 데이터 | `drug_info_store/`(fetch·snapshot·loader·reader·migrations), `data/drug_info/` | e약은요 받기, 스냅샷 빌드, 적재, 읽기 |
 | 벤치마크·게이트 | `benchmarks/`(runner·streaming·gate·gates.json·run-benchmark.sh) | 합성 EMR SSE 실행, 자동 대조, 출시 게이트 |
 | 음성 입력 | `services/ports.py`, `services/speech.py`, `adapters/openai_stt.py`, `prompts/speech.py`, `config.py`, `runtime.py`, `api.py`, `errors.py`, `compose.yaml`, `.env.example` | STT 경계·전사 API·전사문 정리·비식별화·문맥 힌트·배포 설정(P-47~P-51, P-53, P-52 보류) |
-| 배포 | `Dockerfile`, `compose.yaml`, `compose.redis.yaml`, `compose.vllm.yaml`, `compose.sglang.yaml`, `compose.observability.yaml`, `compose.consumer*.yaml`, `scripts/` | 이미지·구성·배포·커밋별 압축 파일 |
+| 배포 | `Dockerfile`, `compose.yaml`, `compose.redis.yaml`, `compose.vllm.yaml`, `compose.sglang.yaml`, `compose.observability.yaml`, `scripts/` | 이미지·구성·배포·커밋별 압축 파일 |
 | 테스트 | `tests/`(공통 SSE 도우미 `tests/sse.py`) | 단위·API·구조·DB(선택)·벤치마크·수동 |
 
 ## 2. 완료된 Step
@@ -310,123 +309,11 @@
 - 위험/승인/가역성: 개발 PC 디스크(파일당 약 2.8GB × 보관 개수). Two-way(`git config --unset core.hooksPath`)
 - 완료: 2026-11-30
 
-### 2.4 일반 사용자 프로필 (P-33~P-40)
+### 2.4 일반 사용자 프로필·처방전 OCR·공개 약 정보 (P-33~P-46) — 이관
 
-#### P-33. 공용 검증 답변 스트림과 근거 검색 함수 분리 — 완료
-- 연결: R-N18, R-F34 / D-32
-- 작업 및 변경 파일: `services/answer_stream.py`, `services/clinical_chat.py`, `services/clinical_evidence.py`(`search_evidence`)
-- 완료 조건: 임상 채팅의 재요청·제거·고정 안내·로그 문구가 그대로, 기존 테스트 무변경 통과
-- 검증: `uv run pytest tests/services tests/test_api.py`
-- 완료: 2026-11-30
-
-#### P-34. OCR 포트·NCP 어댑터·설정 — 완료
-- 연결: R-F37, R-F33 / D-30, D-02, D-26
-- 작업 및 변경 파일: `services/ports.py`(`OcrClient`), `errors.py`, `adapters/ncp_ocr.py`, `config.py`, `tests/adapters/test_ncp_ocr.py`, `tests/test_config.py`
-- 완료 조건: 요청 형식·헤더, 성공 텍스트 조립, 실패 → `OcrFailedError`(비밀값·본문 없음), 필수값 누락과 consumer + Redis URL → `ConfigurationError`
-- 검증: `uv run pytest tests/adapters/test_ncp_ocr.py tests/test_config.py`
-- 위험/승인/가역성: 실제 NCP 호출은 하지 않았다(실호출 미검증). Two-way
-- 완료: 2026-11-30
-
-#### P-35. 공용 HTTP 경계와 프로필별 앱 — 완료
-- 연결: R-F33, R-N18 / D-26, D-27
-- 작업 및 변경 파일: `edge.py`, `api.py`, `consumer_api.py`, `adapters/__init__.py`(지연 import), `tests/test_architecture.py`
-- 선행 의존성: P-33, P-34
-- 완료 조건: 임상 API 테스트 그대로 통과, consumer 앱의 `/internal/v1/...` 404, 금지 import 시 구조 테스트 실패
-- 검증: `uv run pytest tests/test_api.py tests/test_readiness.py tests/test_architecture.py tests/test_consumer_api.py`
-- 완료: 2026-11-30
-
-#### P-36. 건강 질의응답 — 완료
-- 연결: R-F34, R-N17 / D-27, D-28, D-32
-- 작업 및 변경 파일: `prompts/consumer.py`, `services/consumer_health.py`, `consumer_api.py`, `tests/services/test_consumer_health.py`, `tests/test_consumer_api.py`
-- 선행 의존성: P-35
-- 완료 조건: 이력·근거가 프롬프트에 실림, 처방 명령형 문장 제거, `meta.evidence`, 잘못된 필드·긴 이력 400
-- 검증: `uv run pytest tests/services/test_consumer_health.py tests/test_consumer_api.py`
-- 완료: 2026-11-30(가짜 Provider). 실제 모델 품질은 P-R15
-
-#### P-37. 처방전 분석(결정적 부분) — 완료
-- 연결: R-F35, R-F36, R-N17 / D-29
-- 작업 및 변경 파일: `services/prescription.py`, `services/dur_check.py`(`DurChecker.product`), `services/clinical_recommendation/__init__.py`(`ClinicalRecommender.dur`), `tests/services/test_prescription.py`
-- 선행 의존성: P-34
-- 완료 조건: 9자리 약·KCD 코드 추출(3자리 포함, 주민번호·전화번호 제외), DUR 대조·`unmapped_codes`, 출처 표시 전용이면 참조 DB 미사용, 코드 없음 → 422, 실제 `data/dur` 사례
-- 검증: `uv run pytest tests/services/test_prescription.py tests/services/test_dur_check.py`
-- 완료: 2026-11-30
-
-#### P-38. 처방전 분석 API·설명 스트림·런타임 조립 — 완료
-- 연결: R-F33, R-F34, R-F35, R-F37, R-N17 / D-26, D-27, D-28, D-30
-- 작업 및 변경 파일: `consumer_api.py`, `services/consumer_health.py`, `runtime.py`, `tests/test_consumer_api.py`, `tests/test_runtime.py`
-- 선행 의존성: P-36, P-37
-- 완료 조건: 이미지 검사 400, OCR 없음 503·실패 502·코드 없음 422, Provider 입력에 OCR 원문 없음, 인식 결과·DUR 블록, 로그에 코드·원문 없음, 프로필별 조립
-- 검증: `uv run pytest tests/test_consumer_api.py tests/test_runtime.py`
-- 완료: 2026-11-30
-
-#### P-39. 일반 사용자 compose 구성 — 완료
-- 연결: R-N16 / D-31
-- 작업 및 변경 파일: `compose.consumer.yaml`, `compose.consumer.sglang.yaml`, `compose.consumer.vllm.yaml`, `scripts/start-deployment.sh`(`--consumer`), `scripts/build-deployment.sh`, `scripts/verify-deployment.sh`, `tests/test_compose_consumer.py`, `docs/linux_docker_build.md`
-- 선행 의존성: P-38
-- 완료 조건: consumer 서비스에 `bridge-ai`·`ai-*`·`api-ingress`·`env_file`·Redis 비밀값 없음, 기본 바인딩 127.0.0.1, `docker compose … config` 통과
-- 검증: `uv run pytest tests/test_compose_consumer.py`, `docker compose -f compose.yaml -f compose.consumer.yaml config --quiet`, `bash -n scripts/start-deployment.sh`
-- 위험/승인/가역성: 호스트 포트 공개 범위는 승인 대상. Two-way(overlay 제외)
-- 완료: 2026-11-30(OpenAI·SGLang·vLLM·Redis 조합 config 확인). 실제 서버 기동은 배포 승인 대상
-
-#### P-40. 문서·명세 갱신과 전체 검증 — 완료
-- 연결: R-F33~R-F37, R-N16~R-N18 / D-26~D-32
-- 작업 및 변경 파일: `docs/contracts/consumer-api-spec.md`, `docs/linux_docker_build.md` 7절
-- 선행 의존성: P-33~P-39
-- 완료 조건: `ruff`·`pytest`·`mypy` 통과, 명세가 코드의 요청·응답·오류 코드와 일치
-- 검증: 5절 명령
-- 완료: 2026-11-30
-
-### 2.5 처방전 OCR·공개 약 정보 (P-41~P-46)
-
-#### P-41. OpenAI OCR 어댑터와 배포 기본값 — 완료 · 운영 확인 남음
-- 연결: R-F37, R-F35, R-N16, R-N17 / D-30, D-31, D-02
-- 작업 및 변경 파일: `adapters/openai_ocr.py`, `config.py`(`openai`, `ocr_model`), `runtime.py`(키 없음 경고), `compose.consumer.yaml`(기본 `openai`), `.env.example`, `tests/adapters/test_openai_ocr.py`, `tests/test_config.py`, `tests/test_consumer_api.py`, `tests/test_compose_consumer.py`, `docs/contracts/consumer-api-spec.md`, `docs/linux_docker_build.md`
-- 선행 의존성: P-34, P-38, P-39
-- 완료 조건: Chat Completions 형식(`store=false`)·재시도 없음, 실패 분류(잘림·거부·HTTP·시간 초과·형식), 키 없음 → 503과 경고, 키 있음 → `/ready`의 `ocr: configured`, compose 기본 `openai`
-- 검증: `uv run pytest tests/adapters/test_openai_ocr.py tests/test_config.py tests/test_consumer_api.py tests/test_compose_consumer.py`
-- 위험/승인/가역성: 처방전 이미지가 OpenAI로 나간다(사용자 승인 간주 2026-12-01, One-way). 되돌리기는 `AX_G_OCR_PROVIDER=none` 또는 `ncp_clova`(Two-way)
-- 완료: 2026-12-01(로컬, 커밋 `25af6cf`). 실제 OpenAI 호출·인식률은 P-R15
-
-#### P-42. 공개 약·상병 스냅샷 빌드와 e약은요 받기 도구 — 완료 · 운영 확인 남음
-- 연결: R-F38 / D-33
-- 작업 및 변경 파일: `drug_info_store/__init__.py`, `drug_info_store/snapshot.py`(`ax-g-ai-build-drug-info`), `drug_info_store/fetch.py`(`ax-g-ai-fetch-easy-drug`), `pyproject.toml`, `.gitignore`, `tests/drug_info_store/test_snapshot.py`, `tests/drug_info_store/test_fetch.py`
-- 완료 조건: 헤더로 원본 판별(UTF-8·cp949), 제외 건수, HTML 태그 제거, 원천 일부만 있어도 빌드, manifest 해시 검증, 받기 도구의 페이지 순회·키 비노출
-- 검증: `uv run pytest tests/drug_info_store`
-- 위험/승인/가역성: 실제 공공데이터포털 호출은 운영자가 인증키로 한다. Two-way
-- 완료: 2026-12-01(로컬). 실제 원본 3종은 받지 않았다(`data/drug_info`는 `.gitkeep`뿐) — P-R15
-
-#### P-43. `drug_info` 스키마·적재기·읽기 — 완료 · 운영 확인 남음
-- 연결: R-F38 / D-33
-- 작업 및 변경 파일: `drug_info_store/migrations/0001_initial.sql`, `drug_info_store/loader.py`(`ax-g-ai-load-drug-info`), `drug_info_store/reader.py`, `config.py`(`drug_info_snapshot_dir`, `drug_info_enabled`), `Dockerfile`(`COPY data/drug_info`), `.dockerignore`, `compose.consumer.yaml`(`drug-info-loader`), `tests/drug_info_store/test_loader.py`
-- 선행 의존성: P-42
-- 완료 조건: 같은 내용 재사용, 행 수 검증, 활성 전환, 스냅샷 없음 → 건너뜀(0), 활성 데이터셋 읽기
-- 검증: `uv run pytest tests/drug_info_store`, `AX_G_TEST_DATABASE_URL=… uv run pytest tests/drug_info_store/test_loader.py`(일회용 pgvector 0.8.7-pg16로 35개 통과), `docker compose … config`
-- 위험/승인/가역성: 새 스키마 추가(기존 스키마 불변). 롤백 `--activate <id>` 또는 `AX_G_DRUG_INFO_ENABLED=false`. Two-way
-- 완료: 2026-12-01. 실데이터 적재는 P-R15
-
-#### P-44. 처방전 분석에 공개 약 정보 반영 — 완료 · 운영 확인 남음
-- 연결: R-F39, R-N17 / D-34, D-29
-- 작업 및 변경 파일: `services/drug_info.py`, `services/prescription.py`, `prompts/consumer.py`, `consumer_api.py`(`/ready`의 `drug_info`), `runtime.py`, `tests/services/test_drug_info.py`, `tests/services/test_prescription.py`, `tests/test_consumer_api.py`
-- 선행 의존성: P-43
-- 완료 조건: 코드 → e약은요 정보·상병명, `info_source`·`sources`, 출처 표시 전용에서도 사용, 데이터 없으면 기존 결과와 같음, Provider 입력·검증 사실에 포함
-- 검증: `uv run pytest tests/services/test_drug_info.py tests/services/test_prescription.py tests/test_consumer_api.py`
-- 완료: 2026-12-01(픽스처 데이터). 실데이터 제품코드 일치율은 P-R15
-
-#### P-45. 처방전 요약 — 완료
-- 연결: R-F40 / D-35
-- 작업 및 변경 파일: `services/prescription.py`(`PrescriptionSummary`, `prescription_notice`), `tests/services/test_prescription.py`, `tests/test_consumer_api.py`
-- 선행 의존성: P-44
-- 완료 조건: `meta.prescription.summary` 항목·건수, 인식 결과 블록의 용도·출처 줄, Provider 호출 1회
-- 검증: 같은 테스트
-- 완료: 2026-12-01
-
-#### P-46. 문서·명세·배포 안내 — 완료
-- 연결: R-F38~R-F40 / D-33~D-35
-- 작업 및 변경 파일: `docs/contracts/consumer-api-spec.md`, `docs/linux_docker_build.md`(공개 약·상병 데이터 절), `.env.example`
-- 선행 의존성: P-42~P-45
-- 완료 조건: 명세가 응답 필드와 일치, 원본 3종을 받아 적재하는 절차가 문서에 있음
-- 검증: 5절 명령
-- 완료: 2026-12-01. `docs/linux_docker_build.md`의 공개 약 데이터 절과 OCR 설명 갱신은 아직 커밋하지 않았다(작업 트리 변경)
+2026-11-30~12-01에 구현한 일반 사용자 기능(P-33~P-46)과 남은 측정(P-R15)은 2026-12-03 별도 프로젝트로 옮겼다. 이 저장소에서는
+P-54로 제거했다. Step 기록과 코드는 커밋 `959233b`에 있다. 그때 공용으로 뺀 `services/answer_stream.py`·`edge.py`(P-33·P-35)는
+임상 API가 쓰므로 남겼다. 번호는 다시 쓰지 않는다.
 
 ## 3. 남은 작업
 
@@ -515,18 +402,6 @@
 - 선행 의존성: OpenAI 키(확인 필요), 비용 승인
 - 완료 조건: `capable`이 OpenAI 답변을 나쁘게 만들지 않음을 기록
 
-#### P-R15. `consumer` 남은 결정과 측정
-- 연결: R-F34, R-F35, R-F37, R-F38, R-F39, R-N16 / D-28, D-29, D-30, D-31, D-33, D-34
-- 작업:
-  1. 운영자가 원본 3종(약가마스터·상병마스터·e약은요)을 받아 빌드·적재하고, 약가마스터 제품코드 ↔ DUR 제품코드 일치율 확인
-  2. 처방전 표본으로 엔진별 코드 인식률 측정(OpenAI·NCP), 실제 OpenAI·NCP 호출 확인
-  3. OpenAI 데이터 보관 조건(ZDR) 확인, 일반 지식 허용 정책 결정
-  4. 답변·OCR 평가셋과 합격 기준, 전문의약품 정보(식약처 의약품 제품 허가정보) 추가 검토
-  5. DB 읽기 전용 계정, 앱 백엔드 공개 방식(인증·TLS)
-- 선행 의존성: 각 승인, 공공데이터포털 인증키
-- 완료 조건: 측정 결과 기록, 채택한 항목은 요구사항부터 갱신
-- 위험/승인/가역성: 외부 OCR 실호출은 실명·주민번호가 든 이미지 전송(One-way) — 표본은 합성·동의 이미지로. 포트 공개·계정 분리는 Two-way
-
 #### P-R16. STT 평가셋과 엔진·힌트 비교
 - 연결: R-F41, R-F44 / D-36, D-39
 - 작업: 합성 또는 동의받은 의사 질의 음성 + 참조 전사문 평가셋 구성(무음·잡음 클립 포함). OpenAI와 로컬 Whisper, 문맥 힌트 유무를 같은 평가셋으로 비교(문자 오류율, 약품명·검사 약어 재현율, 숫자·단위 일치율, 무음 클립 환각 수, 지연 시간). 평가 실행기 방식은 n-note `run_model_eval.py`를 참고한다
@@ -569,7 +444,7 @@
 - 작업 및 변경 파일: `api.py`(`POST /internal/v1/transcriptions`, `TranscriptionRequestBody`, `TranscriptionBody`, base64·크기·형식 서명 검사), `tests/test_transcription_api.py`
 - 선행 의존성: P-48, P-49
 - 완료 조건: 정상 200 응답 필드(비식별화한 `text`, `redaction_count`), 400(추가 필드·base64·서명·크기 — 상한 초과는 복호화 전에 거부)·422·502·503, 응답·로그에 엔진 원문 오류·키·전사문 없음, 환자 문맥 저장소 호출 없음, consumer 프로필에서는 404
-- 검증: `uv run pytest tests/test_transcription_api.py tests/test_api.py tests/test_consumer_api.py`
+- 검증: `uv run pytest tests/test_transcription_api.py tests/test_api.py`(consumer 404 확인은 P-54에서 consumer 앱과 함께 지웠다)
 - 완료: 2026-12-03. 기존 `tests/test_api.py`의 공개 경로 목록과 `tests/test_readiness.py`의 `/ready` 전체 비교에 새 경로·`stt` 필드를 더했다(R-F42·R-N20 계약 추가)
 
 #### P-51. 배포 설정 — 완료
@@ -594,6 +469,18 @@
 - 검증: 5절 명령
 - 완료: 2026-12-03
 
+### 3.5 일반 사용자 기능 제거 — 완료 (P-54)
+
+#### P-54. 일반 사용자 기능 제거 — 완료
+- 연결: R-N21 / D-43, D-02, D-17, D-26
+- 작업 및 변경 파일:
+  - 삭제: `src/ax_g_ai/consumer_api.py`, `services/consumer_health.py`, `services/prescription.py`, `services/drug_info.py`, `prompts/consumer.py`, `adapters/openai_ocr.py`, `adapters/ncp_ocr.py`, `drug_info_store/`, `compose.consumer.yaml`, `compose.consumer.sglang.yaml`, `compose.consumer.vllm.yaml`, `data/drug_info/`, 테스트(`tests/test_consumer_api.py`, `tests/test_compose_consumer.py`, `tests/services/test_consumer_health.py`, `test_prescription.py`, `test_drug_info.py`, `tests/adapters/test_ncp_ocr.py`, `test_openai_ocr.py`, `tests/drug_info_store/`)
+  - 수정: `runtime.py`(consumer 조립 제거), `config.py`(`api_profile`을 `clinical`만, `ocr_*`·`drug_info_*` 제거), `errors.py`(OCR·처방전 오류 제거), `services/ports.py`(`OcrClient` 제거), `services/dur_check.py`(`product`), `services/clinical_recommendation/__init__.py`(`dur`), `adapters/__init__.py`(설명), `pyproject.toml`(명령 3개), `Dockerfile`, `.env.example`, `.gitignore`·`.dockerignore`, `scripts/start-deployment.sh`·`build-deployment.sh`·`verify-deployment.sh`, 테스트(`test_config.py`, `test_architecture.py`, `test_compose_stt.py`, `test_runtime.py` 등 consumer 사례), 문서(`linux_docker_build.md`, `current_architecture.md`)
+- 선행 의존성: 없음
+- 완료 조건: `AX_G_API_PROFILE=consumer` → fail-closed, 임상 API 동작·응답 불변, `src`·`tests`·배포 파일에 consumer·OCR·`drug_info` 코드 없음, 5절 검증 통과
+- 검증: 5절 명령, `grep -rnE "consumer|drug_info|ocr" src tests scripts compose*.yaml Dockerfile pyproject.toml`
+- 위험/승인/가역성: 코드만 지운다(Two-way, 커밋 되돌리기). PostgreSQL `drug_info` 스키마 삭제와 운영 중인 `ax-g-consumer` 중지는 새 프로젝트 이관 확인 후 승인을 받아 따로 한다(One-way)
+
 ## 4. 후속 제안 (요구사항 미정)
 
 요구사항에 없으므로 Step으로 두지 않는다. 채택하면 요구사항부터 추가한다.
@@ -602,24 +489,24 @@
 - 근거 노출 기록(`evidence_exposure`)·검수 피드백(`review_feedback`) 기록 경로와 보관 기간. 테이블만 있다.
 - 운영 서버(x86_64)에서 TEI 임베딩 성능 재측정.
 - 예전 ai_health의 다국어 응답·SOAP·PDF 챗봇(요구사항 Out of scope).
-- 음성 입력 확장(요구사항 Out of scope): 준비된 환자의 처방 약 이름을 STT 문맥 힌트에 더하기(약품명 인식 개선, 약 이름이 외부 엔진으로 감), 전사문 약품명 후보 표시(약가마스터·용어 매처로 후보만 제시, 자동 교정 없음), `consumer` 음성 입력, 실시간 청크 전사, 질문 비식별화(요구사항 6절 결정에 따라).
+- 음성 입력 확장(요구사항 Out of scope): 준비된 환자의 처방 약 이름을 STT 문맥 힌트에 더하기(약품명 인식 개선, 약 이름이 외부 엔진으로 감), 전사문 약품명 후보 표시(약가마스터·용어 매처로 후보만 제시, 자동 교정 없음), 실시간 청크 전사, 질문 비식별화(요구사항 6절 결정에 따라).
 
 ## 5. 전체 검증
 
 ```bash
 uv run ruff check src tests benchmarks          # 오류 0 — 2026-12-02 (저장소 전체로 돌리면 text_data/tools의 기존 오류 5개, 이번 범위 밖)
-uv run pytest                                   # 434 통과, 23 건너뜀(Redis·DB 없음) — 2026-12-03(음성 입력 후)
-uv run mypy                                     # 오류 0(78개 파일) — 2026-12-03
-AX_G_TEST_DATABASE_URL=postgresql://... uv run pytest tests/corpus_store tests/test_migrations.py tests/drug_info_store
+uv run pytest                                   # 374 통과, 22 건너뜀(Redis·DB 없음) — 2026-12-03(일반 사용자 기능 제거 후)
+uv run mypy                                     # 오류 0(65개 파일) — 2026-12-03
+AX_G_TEST_DATABASE_URL=postgresql://... uv run pytest tests/corpus_store tests/test_migrations.py
 uv run python -m ax_g_ai.services.clinical_recommendation.schema_doc --check
 uv run python -m benchmarks gate <core 실행> --recommendation-run <recommendation 실행>   # 출시 게이트(서버)
-docker compose -f compose.yaml -f compose.consumer.yaml config --quiet                     # 배포 구성(Docker 있을 때)
+docker compose -f compose.yaml config --quiet                     # 배포 구성(Docker 있을 때)
 ```
 
 ## 6. 문서 검증 결과
 
 - 모든 `R-*`는 `D-*`·`P-*`·검증으로 연결된다([requirements.md](requirements.md) 7절, [software_design.md](software_design.md) 7절).
 - 모든 `P-*`·`P-R*`는 하나 이상의 `R-*`와 `D-*`에 연결된다.
-- 차단 요소: 없음. 음성 입력(P-47~P-51, P-53)은 구현·로컬 검증을 마쳤다. 실제 OpenAI·GPU 서버 호출과 인식 품질은 P-R16(평가셋·합격 기준 필요), 전처리 P-52는 보류다.
+- 차단 요소: 없음. 일반 사용자 기능 제거(P-54)와 음성 입력(P-47~P-51, P-53)은 구현·로컬 검증을 마쳤다. 실제 OpenAI·GPU 서버 호출과 인식 품질은 P-R16(평가셋·합격 기준 필요), 전처리 P-52는 보류다.
 - 음성 입력 전 기존 구현은 모두 끝났고, 남은 것은 외부 입력(약사·의료진 검토, 원본 파일, 키·승인)과 서버 측정이다.
-- 작업 트리에 커밋하지 않은 변경이 있다: `docs/linux_docker_build.md`(P-46 배포 안내), 이 문서 3종, P-R07(`services/emr_mapping.py`, `tests/services/test_emr_mapping.py`), P-R09(`docs/clinical_corpus_postgres.md`).
+- 작업 트리에 커밋하지 않은 변경: P-54 전체(삭제·수정 파일, 이 문서 3종), `docs/clinical_corpus_postgres.md`(P-R09). `docs/contracts/consumer-api-spec.md`는 git에 올린 적 없는 파일이라 지우지 않았다 — 새 프로젝트로 옮긴 뒤 지운다.

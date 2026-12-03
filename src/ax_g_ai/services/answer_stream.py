@@ -1,7 +1,7 @@
 """Provider 답변 스트림의 공용 안전 장치: 앞부분 점검 → 문장 검증 → 고정 안내, 그리고 Provider 실패 분류.
 
-설계상 위치: 서비스 계층(D-32). 임상 채팅(``ClinicalChatService``)과 일반 사용자 답변(``ConsumerHealthService``)이 같은 검증을
-거치도록 Provider만 받는 ``VerifiedStream``으로 모았다. 그래서 일반 사용자 서비스는 임상 채팅 모듈을 import하지 않는다(R-N18).
+설계상 위치: 서비스 계층(D-32). 임상 채팅(``ClinicalChatService``)이 위임하는, Provider만 받는 ``VerifiedStream``이다.
+일반 사용자 답변과 함께 쓰려고 분리했고, 그 기능을 별도 프로젝트로 옮긴 뒤에도 임상 채팅이 쓴다(D-43).
 
 역할: ``stream``은 Provider 스트림 앞부분을 점검(질문 되풀이·JSON이면 한 번 다시 요청)한 뒤, 문장 단위로 이 요청의 자료와
 대조해 통과한 문장만 내보낸다(``answer_verification``). ``provider_failure``는 Provider 실패를 분류해 로그로 남기고

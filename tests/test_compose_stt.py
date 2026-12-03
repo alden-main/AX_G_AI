@@ -3,8 +3,19 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
-from tests.test_compose_consumer import ROOT, load, yaml
+try:
+    import yaml
+except ImportError:  # pragma: no cover - PyYAML은 의존성 트리에 있지만 직접 의존성은 아니다
+    yaml = None  # type: ignore[assignment]
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name: str) -> dict:
+    """Compose 파일을 읽는다(``compose.yaml``에는 ``!override`` 같은 태그가 없어 SafeLoader로 충분하다)."""
+    return yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
 
 
 @unittest.skipIf(yaml is None, "PyYAML not installed")
