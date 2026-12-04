@@ -8,7 +8,8 @@ services:
     command:
       - --model=${LLM_MODEL:-${VLLM_MODEL:-Qwen/Qwen3-32B-AWQ}}
       - --served-model-name=${AI_MODEL:-qwen3-32b-awq}
-      - --max-model-len=${VLLM_MAX_MODEL_LEN:-16384}
+      # Qwen3 기본 문맥. 추천 입력(약 16K 토큰)에 사고·답변(AI_MAX_OUTPUT_TOKENS)을 더하면 16384를 넘습니다.
+      - --max-model-len=${VLLM_MAX_MODEL_LEN:-32768}
       - --gpu-memory-utilization=${VLLM_GPU_MEMORY_UTILIZATION:-0.90}
       # Qwen3 사고 출력이 content에 섞이지 않게 분리합니다. 다른 계열 모델은 그 모델의 parser로 바꾸세요.
       - --reasoning-parser=${VLLM_REASONING_PARSER:-qwen3}
@@ -49,6 +50,15 @@ services:
       AI_MODEL: ${AI_MODEL:-qwen3-32b-awq}
       # 자체 모델용 프롬프트·답변 방식(본문의 DUR 판단 금지, DUR만 묻는 질문은 서버가 답함). compose.yaml의 capable을 덮어씁니다.
       AX_G_MODEL_PROFILE: ${AX_G_MODEL_PROFILE:-compact}
+      # 사고 모드. 기본은 끔(코드 기본값과 같음). start-deployment.sh가 Qwen3면 켜고(false) 아래 두 값을 채웁니다.
+      AI_DISABLE_THINKING: ${AI_DISABLE_THINKING:-true}
+      # 샘플링 온도. 비우면 보내지 않아 vLLM이 모델 generation_config 값을 씁니다. start-deployment.sh가 Qwen3면 모델 카드 권장 0.6.
+      AI_TEMPERATURE: ${AI_TEMPERATURE:-}
+      # 사고를 끄고 보낼 작업(쉼표 구분). start-deployment.sh가 Qwen3면 환자 요약과 DUR 해설로 채웁니다(L1-30B와 같음).
+      AI_NO_THINKING_OPERATIONS: ${AI_NO_THINKING_OPERATIONS:-}
+      # 사고 + 답변 토큰 상한과, 사고 시간을 포함한 Provider 요청 제한 시간(초). 코드 기본값 30초로는 사고를 켠 요청에 부족합니다.
+      AI_MAX_OUTPUT_TOKENS: ${AI_MAX_OUTPUT_TOKENS:-6144}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-120}
     # 사내 PC에서 접속할 수 있게 모든 인터페이스에 엽니다. 인증이 없으므로 방화벽으로 접근을 제한하세요(서버 안에서만: 127.0.0.1).
     # Bridge와 같은 네트워크로만 쓰려면 이 항목을 비우세요(ports: !override []).
     ports: !override

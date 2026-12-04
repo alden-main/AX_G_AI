@@ -1,6 +1,7 @@
 # 현재 아키텍처와 데이터 파이프라인
 
 > 기준 코드: 2026-11-18 (`c1cf645` 이후) / 범위: `src/ax_g_ai`의 현재 구현
+> 부분 갱신: 2026-12-03, 커밋 `eb043d2` + 챗봇 경로 정리(P-55~P-60, 미커밋 작업 트리). 이 갱신은 근거 준비·채팅 서비스 관계, 처방일 필드, 문맥 저장 형식·오류 코드, 프롬프트 표기만 고쳤다. 나머지 절은 2026-11-18 기준 설명이다.
 
 ## 한눈에 보기
 
@@ -22,7 +23,7 @@ flowchart LR
     API --> Ground[clinical_grounding\n근거·규칙·DUR 조립]
     Ground --> Snap[말뭉치 스냅샷\n근거 검색·규칙·DUR]
     Snap -.활성 릴리스·데이터셋.-> PG[(PostgreSQL\ncorpus · dur 스키마)]
-    Ground --> Chat[ClinicalChatService]
+    API -->|Grounding\n근거·평가 결과| Chat[ClinicalChatService]
     Chat -->|고정 지시 + 비식별 문맥 + 근거| SDK[OpenAI SDK\n연결 풀·재시도·SSE]
     SDK --> Provider[OpenAI Responses /\nvLLM·SGLang Chat Completions]
     API -->|JSON 또는 SSE| Bridge
@@ -50,9 +51,9 @@ Bridge가 기존 채팅·추천 API의 `question`으로 보낸다.
 | 말뭉치 계약 | `corpus/files.py`, `corpus/gate.py`, `corpus/text.py`, `jsonl.py` | 말뭉치 파일 이름·기본 임베딩 모델, 인용 게이트 `is_citable`(유일한 Python 정의), 검색 토큰화, JSONL 읽기. 표준 라이브러리만 사용 |
 | 서비스 | `services/ports.py` | 서비스가 정의하고 어댑터가 구현하는 AI Provider 경계(`ProviderClient`, 요청·응답·오류 타입) |
 | 서비스 | `services/clinical_chat.py` | Provider 요청 조립, Provider 실패 분류와 로그 |
-| 서비스 | `services/clinical_grounding.py` | 채팅·추천 의견의 근거 조립: 질문별 근거 검색, 규칙 평가를 붙일지 판단, 메모·질문·명시 소견 병합, 규칙 근거 번호 유지. `api.py`는 이 결과로 응답만 만든다 |
+| 서비스 | `services/clinical_grounding.py` | 채팅·추천 의견의 근거 조립: 질문별 근거 검색(`search_evidence` 직접 호출), 규칙 평가를 붙일지 판단, 메모·질문·명시 소견 병합(소견 추출은 라우트가 넘긴 함수), 규칙 근거 번호 유지. 결과 `Grounding`은 평가 결과 JSON·번호 붙은 근거 JSON(요청당 한 번 생성)·DUR 점검 결과 모델을 담고, 라우트가 SSE `meta`와 `ClinicalChatService`에 함께 넘긴다. 채팅 서비스를 import하지 않는다(`tests/test_architecture.py`) |
 | 서비스 | `services/term_matcher.py` | 질문·메모·처방명에서 사전 용어(약품·검사·상병·개념명)를 찾는 공용 Aho–Corasick 매처(`pyahocorasick`). 근거 검색, EMR 성분 매핑, DUR, 참조 DB가 함께 쓴다 |
-| 서비스 | `services/patient_context_store.py` | 준비된 비식별 문맥(`PreparedRawEmrContext`), 비동기 저장소 인터페이스 `ContextStore`, 기본 구현(TTL·최대 개수 제한 프로세스 메모리), 외부 저장용 JSON 형식 |
+| 서비스 | `services/patient_context_store.py` | 준비된 비식별 문맥(`PreparedRawEmrContext`), 비동기 저장소 인터페이스 `ContextStore`, 기본 구현(TTL·최대 개수 제한 프로세스 메모리), 외부 저장용 JSON 형식(판 `_FORMAT = 2`: 처방일이 `prescription_date` 한 필드) |
 | 서비스 | `services/corpus_snapshot.py` | 요청 하나가 쓰는 말뭉치 스냅샷(근거 검색·규칙·DUR, 같은 릴리스)과 `CorpusSource` 인터페이스 |
 | 서비스 | `services/clinical_recommendation/` | 추천 의견: `rules`(2단계 판정), `doses`(3단계), `presentation`(항목·라벨), `schema`(결과 Pydantic 모델, [assessment_schema.md](assessment_schema.md)), `schema_doc`(그 문서의 필드 표 생성·`--check`), `corpus`(게이트를 거친 규칙 레코드), `model`(입력·결과 타입, 근거 번호) |
 | 서비스 | `services/clinical_dosing.py` | 3단계 용량 계산: `dose_rules` 계산식 해석기(`eval` 없음), 신기능 구간, 처방 1일 용량 |
@@ -64,8 +65,8 @@ Bridge가 기존 채팅·추천 API의 `question`으로 보낸다.
 | 서비스 | `services/clinical_corpus.py` | 규칙 조건식의 환자 사실(`PatientFacts`)과 3값 평가 |
 | 서비스 | `services/clinical_evidence.py` | 질문에 맞는 최신화 근거 문단(`corpus/chunks.jsonl`)을 찾아 채팅 프롬프트와 응답 `evidence`에 출처와 함께 붙임(1단계 근거 인용). A등급 출처·원문 확인 항목만, 미검수 항목은 설정으로 켰을 때만(경고 표시 없이 출처로 근거를 밝힘) |
 | 서비스 | `services/emr_mapping.py` | EMR 검사·처방·상병을 말뭉치 개념(`corpus/test_concepts.jsonl` 등)과 사이트 코드 매핑으로 `PatientFacts`로 변환(단위 확인·범위 검사). 추천 의견(2·3단계)의 입력 |
-| 어댑터 | `adapters/main_bridge.py` | 원문 EMR을 비식별 최소 문맥으로 변환하는 **유일한 PHI 경계** |
-| 어댑터 | `adapters/redis_context_store.py` | 여러 워커·인스턴스가 공유하는 Redis 문맥 저장소(asyncio, 키는 환자 ID의 SHA-256) |
+| 어댑터 | `adapters/main_bridge.py` | 원문 EMR을 비식별 최소 문맥으로 변환하는 **유일한 PHI 경계**. 처방일 원본 필드 6가지(`prescriptionDate`·`startDate`·`orderDate` 등) 중 처음 값이 있는 것을 `prescription_date`로 맞춘다(처방일 판단 규칙은 여기에만 있음) |
+| 어댑터 | `adapters/redis_context_store.py` | 여러 워커·인스턴스가 공유하는 Redis 문맥 저장소(asyncio, 키는 환자 ID의 SHA-256). 판이 다르거나 깨진 문서는 `PatientContextUnreadableError` → `404 PATIENT_CONTEXT_UNREADABLE` |
 | 어댑터 | `adapters/openai.py`, `adapters/provider.py` | `services/ports.py`를 구현하는 Pydantic AI 기반 Client(OpenAI Responses / OpenAI 호환 Chat Completions 모델)와 그 선택 |
 | 어댑터 | `adapters/telemetry.py` | AI 호출의 OpenTelemetry 추적(OpenInference 속성 추가 → Arize Phoenix 화면, `compose.observability.yaml`). 표준 `OTEL_EXPORTER_OTLP_*_ENDPOINT`가 있을 때만 켜며, 본문(프롬프트·응답)은 `AI_TRACE_CONTENT=true`일 때만 담음 |
 | 저장소 | `pg_release.py` | 말뭉치·DUR 공통: 버전 행 하나만 활성(원자적 전환·이력 보존), 번호 붙은 SQL 마이그레이션 적용(`ensure_schema`) |
@@ -187,6 +188,9 @@ sequenceDiagram
     alt 문맥 없음 또는 TTL 만료
         S-->>A: PatientContextNotReadyError
         A-->>B: 404 PATIENT_CONTEXT_NOT_READY
+    else 저장된 문맥을 읽지 못함(다른 저장 형식 판·깨진 문서, Redis)
+        S-->>A: PatientContextUnreadableError
+        A-->>B: 404 PATIENT_CONTEXT_UNREADABLE
     else 문맥 존재
         A->>C: stream_prepared_snapshot
         C->>R: search_question(question)

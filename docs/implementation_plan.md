@@ -11,14 +11,14 @@
 
 | 상태 | Step |
 |---|---|
-| **완료** | P-01~P-32, P-47~P-51, P-53(음성 입력은 2026-12-03), P-54(일반 사용자 기능 제거, 2026-12-03), P-55~P-60(챗봇 경로 정리, 2026-12-03), P-R01(mypy 정리), P-R07(검사값 추이 변수), P-R09(문서 불일치 정리), P-R10(배포 후 검증, 게이트 합격) |
+| **완료** | P-01~P-32, P-47~P-51, P-53(음성 입력은 2026-12-03), P-54(일반 사용자 기능 제거, 2026-12-03), P-55~P-60(챗봇 경로 정리, 2026-12-03), P-61(Qwen3 권장 기본값, 2026-12-04), P-R01(mypy 정리), P-R07(검사값 추이 변수), P-R09(문서 불일치 정리), P-R10(배포 후 검증, 게이트 합격) |
 | **완료 · 운영 확인 남음** | P-48·P-51(실제 OpenAI·GPU 서버 STT 호출·인식 품질 — P-R16), P-30(사고 길이 상한 효과) — 남은 일은 P-R14·P-R16 |
 | **이관(별도 프로젝트)** | P-33~P-46(일반 사용자 프로필·처방전 OCR·공개 약 정보), P-R15 — 2.4절 |
 | **진행 중** | P-R14(추천 지연 실험 — 1·2단계 완료, 3단계 부분), P-R13(속도 개선 후보 — 사고 길이 상한은 P-30으로 구현) |
 | **미착수(외부 입력 대기)** | P-R02 약사 검토, P-R03 공고 원문, P-R04 원본 파일, P-R05 의료진 검수, P-R06 병원 코드표, P-R08 평가 기준, P-R11 Bridge 공유, P-R12 OpenAI 키·비용, P-R16 STT 평가셋 |
 | **보류** | P-52 음성 전처리(3.4절, 재개 조건은 D-40) |
 
-검증 현황(2026-12-03, 챗봇 경로 정리 후): `pytest` 384 통과·22 건너뜀(Redis·DB 없음), `ruff check src tests benchmarks` 오류 0, `mypy` 오류 0(65개 파일), `schema_doc --check`·`docker compose -f compose.yaml config` 통과.
+검증 현황(2026-12-04, Qwen3 권장 기본값 후): `pytest` 389 통과·22 건너뜀(Redis·DB 없음), `ruff check src tests benchmarks` 오류 0, `mypy` 오류 0(65개 파일), `schema_doc --check`·`docker compose -f compose.yaml config`·`-f compose.vllm.yaml config` 통과.
 
 ## 1. 파일별 구현 범위
 
@@ -537,6 +537,16 @@ P-54로 제거했다. Step 기록과 코드는 커밋 `959233b`에 있다. 그�
 - 검증: `uv run pytest`, `uv run mypy`, Redis 있을 때 `tests/adapters/test_redis_context_store.py`. 배포 전 서버 출시 게이트(5절 `benchmarks gate`) 1회 — 프롬프트 판이 바뀐다(R-N12)
 - 위험/승인/가역성: 배포 직후 이미 준비된 환자는 한 번 `PATIENT_CONTEXT_UNREADABLE`을 받고 다시 준비해야 한다(문맥 보관 최대 12시간). Bridge가 새 오류 코드를 알리고 다시 준비하게 하는지 확인 필요(요구사항 6절). 롤백은 커밋 되돌리기(Two-way, 되돌릴 때도 한 번 더 404)
 
+### 3.7 Qwen3 권장 기본값 — 완료 (P-61)
+
+#### P-61. Qwen3를 L1-30B와 같은 원칙의 기본값으로 — 완료
+- 연결: R-F23 / D-48, D-18
+- 작업 및 변경 파일: `scripts/start-deployment.sh`(`Qwen/Qwen3-*` 권장값), `compose.vllm.yaml`(사고·온도·사고 끄는 작업·출력 상한·제한 시간을 셸에서 받음, `--max-model-len` 기본 32768), `tests/test_compose_llm.py`(새 파일: vLLM 구성이 값을 받는지, 스크립트가 Qwen3에 권장값을 채우는지), `docs/linux_docker_build.md`(Qwen 사고·샘플링 설명), `docs/local_llm_model_comparison.md`(재측정 방법)
+- 선행 의존성: 없음
+- 완료 조건: `LLM_MODEL=Qwen/Qwen3-32B-AWQ`로 기동하면 출력에 프로필 `capable`, 온도 0.6, 사고 끄는 작업 2개가 나온다. 셸·`.env` 값이 있으면 그 값이 우선한다. 다른 모델(L1-16B, `Qwen3.x`)의 채움은 바뀌지 않는다
+- 검증: `uv run pytest tests/test_compose_llm.py`, `bash -n scripts/start-deployment.sh`, `docker compose -f compose.yaml -f compose.vllm.yaml config --quiet`(Docker 있을 때). 서버에서 Qwen 재기동 후 벤치마크·출시 게이트 1회(R-N12) — 사고를 켜므로 첫 글자 시간이 늘어난다
+- 위험/승인/가역성: 모델 설정 변경(사용자 요청 2026-12-04). 사고를 켜면 추천·채팅 첫 글자가 늦어질 수 있다. 롤백은 셸 값 지정 또는 커밋 되돌리기(Two-way)
+
 ## 4. 후속 제안 (요구사항 미정)
 
 요구사항에 없으므로 Step으로 두지 않는다. 채택하면 요구사항부터 추가한다.
@@ -551,7 +561,7 @@ P-54로 제거했다. Step 기록과 코드는 커밋 `959233b`에 있다. 그�
 
 ```bash
 uv run ruff check src tests benchmarks          # 오류 0 — 2026-12-02 (저장소 전체로 돌리면 text_data/tools의 기존 오류 5개, 이번 범위 밖)
-uv run pytest                                   # 384 통과, 22 건너뜀(Redis·DB 없음) — 2026-12-03(챗봇 경로 정리 후)
+uv run pytest                                   # 389 통과, 22 건너뜀(Redis·DB 없음) — 2026-12-04(Qwen3 권장 기본값 후)
 uv run mypy                                     # 오류 0(65개 파일) — 2026-12-03
 AX_G_TEST_DATABASE_URL=postgresql://... uv run pytest tests/corpus_store tests/test_migrations.py
 uv run python -m ax_g_ai.services.clinical_recommendation.schema_doc --check

@@ -268,7 +268,7 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - `.env`에는 비밀값만 둔다. 그 밖의 설정은 compose의 `${이름:-기본값}`이라 셸 값으로 바꾼다(`AI_TRACE_CONTENT` 기본 false 포함). 프로필 기본: `compose.yaml`(OpenAI) `capable`, 자체 모델 overlay `compact`.
 - 사고 길이 상한용 SGLang 옵션 자리 `${SGLANG_LOGIT_PROCESSOR_FLAG:---log-level=info}`를 `start-deployment.sh`가 `AI_THINKING_BUDGET`이 있을 때만 `--enable-custom-logit-processor`로 채운다. 이 옵션은 요청의 처리기를 역직렬화하므로 SGLang은 호스트 포트 없이 내부망에만 둔다(승인 지점).
 - 배포 압축 파일: `scripts/build-deployment.sh`(이미지·외부 이미지·임베딩 모델·compose를 한 `tar.gz`로) → `scripts/verify-deployment.sh`. GitHub Actions workflow는 두지 않는다(결과물을 올릴 수 없어 로컬 한 경로로 둔다). 커밋별 자동 생성은 D-25.
-- `scripts/start-deployment.sh`: 모델별 권장값을 셸에 값이 없을 때만 채우고(L1-30B: 신원 문장, 반복 억제 1.05, 온도 0, `capable`, 요약·DUR 해설 사고 끔), 적용될 모델 프로필·샘플링·사고 끄는 작업을 출력한다.
+- `scripts/start-deployment.sh`: 모델별 권장값을 셸에 값이 없을 때만 채우고(L1-30B: 신원 문장, 반복 억제 1.05, 온도 0, `capable`, 요약·DUR 해설 사고 끔 / Qwen3: D-48), 적용될 모델 프로필·샘플링·사고 끄는 작업을 출력한다.
 
 ### D-19. 프롬프트 데이터 계층 (`prompts/data_labels.py`, `prompts/clinical.py`)
 - 연결: R-F23, R-F24
@@ -485,6 +485,18 @@ runtime → api.create_app (/internal/v1/...) → edge(SSE·오류·로그) → 
 - 바꾸지 않는 것: 로그 이름·문구(R-N11), 재요청·안내 정책.
 - 롤백: 커밋 되돌리기(Two-way).
 
+### D-48. Qwen3 권장 기본값 (`scripts/start-deployment.sh`, `compose.vllm.yaml`)
+- 연결: R-F23
+- 상태: 완료(P-61)
+- 배경: Qwen3-32B-AWQ를 모델 이름만 바꿔 띄우면 `compose.vllm.yaml` 기본값(`compact`)과 코드 기본값(모든 작업 사고 끔, 온도 미전송)으로 떴다. L1-30B는 `capable`·부분 사고라서 2026-12-04 벤치마크 비교가 같은 조건이 아니었다([local_llm_model_comparison.md](local_llm_model_comparison.md)).
+- 결정: `start-deployment.sh`가 `Qwen/Qwen3-*` 모델(Qwen3 1세대·2507판, `Qwen3.x`는 제외)에 셸·`.env`에 값이 없을 때만 다음을 채운다.
+  - `AX_G_MODEL_PROFILE=capable`, `AI_DISABLE_THINKING=false`, `AI_NO_THINKING_OPERATIONS=one_shot_patient_summary_stream,dur_commentary_stream`: L1-30B와 같다.
+  - `AI_TEMPERATURE=0.6`: Qwen3 모델 카드의 사고 모드 권장값이다. 카드가 온도 0(탐욕 디코딩)을 성능 저하·끝없는 반복 때문에 금지하므로 L1의 0을 따르지 않는다(사용자 결정 2026-12-04). top_p·top_k는 보내지 않아 vLLM이 모델 `generation_config` 값(카드 권장값과 같음)을 쓴다.
+  - 신원 문장·반복 억제는 L1 모델 카드 전용이라 채우지 않는다.
+- `compose.vllm.yaml`: `compose.sglang.yaml`처럼 `AI_DISABLE_THINKING`(기본 `true`, 지금 동작 유지)·`AI_TEMPERATURE`·`AI_NO_THINKING_OPERATIONS`(기본 빈 값)를 셸에서 받는다. 사고를 켜면 필요한 `AI_MAX_OUTPUT_TOKENS=6144`·`AI_TIMEOUT_SECONDS=120`과 `--max-model-len` 기본 32768(Qwen3 기본 문맥, SGLang 구성과 같음)도 둔다. 추천 입력(약 16K 토큰)에 사고·답변 6144토큰을 더하면 16384를 넘기 때문이다.
+- `docker compose`로 직접 띄우면 스크립트 권장값이 채워지지 않는다(L1-30B와 같음). 그때는 지금처럼 `compact`·사고 없음이다.
+- 롤백: 셸에서 `AX_G_MODEL_PROFILE=compact AI_DISABLE_THINKING=true`로 띄우거나 커밋 되돌리기(Two-way). 품질 판단은 서버 출시 게이트로 한다(R-N12).
+
 ## 4. 주요 흐름
 
 ### 4.1 추천 의견 (`POST /internal/v1/clinical-recommendations/stream`)
@@ -586,7 +598,7 @@ DUR CSV        → ax-g-ai-build-dur         → data/dur                 → ax
 | R-F20 | D-14 |
 | R-F21 | D-05 |
 | R-F22 | D-01 |
-| R-F23 | D-05, D-18, D-19 |
+| R-F23 | D-05, D-18, D-19, D-48 |
 | R-F24 | D-19 |
 | R-F25 | D-07, D-20 |
 | R-F26 | D-06 |

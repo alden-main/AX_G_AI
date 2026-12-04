@@ -99,7 +99,7 @@ AX-G AI는 의료진 화면(Bridge 서버)이 보낸 환자 EMR을 비식별 최
 | R-F20 | 기존 약품·상병 Pickle을 허용 opcode 검사 후 읽기 전용 참조 SQLite로 변환한다 | 선택 | 허용되지 않은 Pickle 거부. `tests/test_reference_data.py`, [reference_data_sqlite.md](reference_data_sqlite.md) | 완료 |
 | R-F21 | Provider는 `openai`(Responses, `store: false`)와 `openai_compatible`(Chat Completions) 중 설정으로 고른다. `openai_compatible`은 `OPENAI_*` 값을 읽지 않는다 | 필수 | `tests/adapters/test_openai.py`, `tests/test_config.py` | 완료 |
 | R-F22 | 도메인 예외는 정해진 오류 코드(400·403·404·502·503·500)로만 응답한다. 스트림은 첫 delta 전 실패를 JSON 오류로, 이후 실패를 `error` 이벤트로 보내며 `done`을 보내지 않는다 | 필수 | Provider 원문 오류·API Key가 응답에 없음. `tests/test_api.py` | 완료 |
-| R-F23 | 모델 프로필(`compact`·`capable`)과 모델별 Provider 설정을 고를 수 있다: 샘플링 온도, 반복 억제(`extra_body`), 지시문 앞 신원 문장, 사고를 끌 작업 목록(`AI_NO_THINKING_OPERATIONS`). 배포 스크립트는 모델별 권장값과 적용 결과를 출력한다. OpenAI 사고량 기본은 `low` | 필수 | OpenAI Provider에 자체 모델 전용 값이면 기동 거부, 지정 작업만 `enable_thinking=false`. `tests/test_config.py`, `tests/adapters/test_openai.py` | 완료(OpenAI 경로 품질은 P-R12) |
+| R-F23 | 모델 프로필(`compact`·`capable`)과 모델별 Provider 설정을 고를 수 있다: 샘플링 온도, 반복 억제(`extra_body`), 지시문 앞 신원 문장, 사고를 끌 작업 목록(`AI_NO_THINKING_OPERATIONS`). 배포 스크립트는 모델별 권장값과 적용 결과를 출력한다. 권장값은 L1-30B와 Qwen3에 같은 원칙(프로필 `capable`, 환자 요약·DUR 해설만 사고 끄고 나머지는 사고 사용, 온도는 모델 카드 권장값)으로 채운다(사용자 결정 2026-12-04). OpenAI 사고량 기본은 `low` | 필수 | OpenAI Provider에 자체 모델 전용 값이면 기동 거부, 지정 작업만 `enable_thinking=false`. 모델 이름만 바꿔 띄운 Qwen3가 L1-30B와 같은 프로필·사고 정책으로 뜬다(기동 출력). `tests/test_config.py`, `tests/adapters/test_openai.py`, `tests/test_compose_llm.py` | 완료(OpenAI 경로 품질은 P-R12, Qwen3 권장값 품질은 서버 게이트 확인 필요) |
 | R-F24 | Provider에 보내는 데이터는 한국어 항목 이름으로만 쓰고 내부 식별자는 뺀다. 영문 키 표기 옵션(`AX_G_PROMPT_DATA_LABELS=english`)은 두지 않는다 — 비교 실험에서 한국어 표기와의 품질 차이가 표본 오차 수준이었다([local_llm_quality_report.md](local_llm_quality_report.md), 사용자 결정 2026-12-03). 처방일 없는 처방은 `처방(처방일 기록 없음)` 묶음으로, 측정 시점 없는 혈당은 `측정 시점: 기록 없음`으로 명시한다. 저장된 EMR은 바꾸지 않고, 규칙 문구에 환자처럼 보이는 예시 수치를 두지 않는다 | 필수 | 남아 있는 `AX_G_PROMPT_DATA_LABELS` 환경 변수는 읽지 않으며(값이 `english`여도 정상 기동, 한국어 표기), 한국어 프롬프트 본문은 옵션 제거 전과 같다. `tests/test_prompt_data_labels.py` | 완료(영문 옵션 제거 P-57, 2026-12-03) |
 | R-F25 | DUR 판정은 서버가 만든 DUR 점검 블록으로만 표시하고 채팅·추천 답변 끝에 붙인다. `compact`는 본문의 DUR 판단을 막고, `capable`은 DUR 사유·근거 범위의 설명과 근거를 붙인 검토 선택지만 허용한다. DUR만 묻는 질문은 블록을 즉시 보내고(근거 검색 없음), `capable`은 사고 없는 짧은 해설(다섯 문장 이내)을 잇는다. 해설이 실패하면 블록만으로 정상 종료한다 | 필수 | 반대 결론·"안전하다"·처방 변경 명령형 없음. `tests/services/test_answer_review.py`, `tests/test_clinical_recommendation_api.py` | 완료 |
 | R-F26 | 답변 앞부분이 질문 되풀이뿐이거나 JSON이면 첫 조각 전에 한 번 다시 요청하고, 두 번 모두 쓸 수 없으면 200으로 고정 안내 문장을 보낸다(DUR 블록이 붙으면 포함). Provider 호출 실패는 `502 AI_PROVIDER_UNAVAILABLE` | 필수 | `tests/services/test_answer_review.py` | 완료 |
@@ -223,7 +223,7 @@ R-F33~R-F40(API 프로필, 건강 질의응답, 처방전 분석, 코드 추출,
 | R-F20 | D-14 | P-14 | `tests/test_reference_data.py` |
 | R-F21 | D-05 | P-02, P-06 | `tests/adapters/test_openai.py` |
 | R-F22 | D-01 | P-11 | `tests/test_api.py` |
-| R-F23 | D-05, D-18, D-19 | P-19, P-R12 | `tests/test_config.py`, `tests/adapters/test_openai.py` |
+| R-F23 | D-05, D-18, D-19, D-48 | P-19, P-61, P-R12 | `tests/test_config.py`, `tests/adapters/test_openai.py`, `tests/test_compose_llm.py` |
 | R-F24 | D-19 | P-16, P-57 | `tests/test_prompt_data_labels.py` |
 | R-F25 | D-07, D-20 | P-17, P-19 | `tests/services/test_answer_review.py` |
 | R-F26 | D-06 | P-18 | `tests/services/test_answer_review.py` |

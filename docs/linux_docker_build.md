@@ -1,11 +1,13 @@
 # Linux 대상 Docker 이미지 빌드 및 서버 실행
 
-개발 PC에서 배포 압축파일을 만들어 전달하고, 소스 코드가 없는 Linux 서버에서 Docker Compose로 실행하는 절차다. 기본 방법은 아래의 **배포 스크립트**(`scripts/build-deployment.sh` → 서버의 `start-deployment.sh`)이며, 스크립트를 쓸 수 없을 때만 [수동 절차](#수동-절차-스크립트를-쓰지-않을-때)를 따른다. 명령은 프로젝트 루트에서 실행한다. 이미지 태그 `1.0.0`, 서버 주소와 경로는 배포 환경에 맞게 변경한다.
+개발 PC에서 배포 압축파일을 만들어 전달하고, 소스 코드가 없는 Linux 서버에서 Docker Compose로 실행하는 절차다. 기본 방법은 아래의 **배포 스크립트**(`scripts/build-deployment.sh` → 서버의 `start-deployment.sh`)이며, 스크립트를 쓸 수 없을 때만 [수동 절차](#수동-절차-스크립트를-쓰지-않을-때)를 따른다. 개발 PC에서는 프로젝트 루트에서 빌드하고, 서버에서는 압축을 푼 디렉터리에서 실행한다. 이미지 태그 `1.0.0`, 서버 주소와 경로는 배포 환경에 맞게 변경한다.
+
+Learning Unit 또는 Qwen을 배포하려면 [배포 압축파일 빌드](#배포-압축파일-빌드)와 [자체 모델 실행](#자체-모델-실행-local)을 따른다.
 
 ## 구성
 
 - `compose.yaml`: OpenAI 등 외부 AI 제공자와 함께 API, PostgreSQL/pgvector, TEI 임베딩 서버(KURE-v1) 및 말뭉치·DUR 적재기를 실행한다.
-- `compose.vllm.yaml`: `compose.yaml`에 덧붙여 A100 서버의 vLLM으로 실행한다(외부 AI 제공자 네트워크를 빼고 API 포트를 `127.0.0.1`에만 연다).
+- `compose.vllm.yaml`: `compose.yaml`에 덧붙여 A100 서버의 vLLM으로 Qwen을 실행한다. 자체 모델 구성의 API 포트는 기본 `0.0.0.0:8500`에 바인딩한다.
 - `compose.sglang.yaml`: `compose.yaml`에 덧붙여 SGLang으로 실행한다. vLLM이 지원하지 않는 `learning-unit/L1-16B-A3B`(GravityMoE)용이며, 이미지는 `docker/sglang-gravity`(공식 SGLang v0.5.19 + GravityMoE 패치)로 만든다.
 - `compose.redis.yaml`: 위 구성 중 하나에 추가해 Redis 환자 문맥 저장소와 다중 워커를 사용한다.
 - `compose.observability.yaml`: 위 구성 중 하나에 추가해 AI 호출 추적 화면(Arize Phoenix)을 띄운다(6절).
@@ -28,13 +30,19 @@ uvx --from huggingface_hub hf download nlpai-lab/KURE-v1 --cache-dir hf-cache
 
 - 이미지에는 `data/dur` 스냅샷과 `text_data/corpus` 및 사전 계산 임베딩이 들어간다. 임베딩이 현재 말뭉치를 모두 덮지 못하면 빌드가 실패한다. 말뭉치를 바꿨다면 `text_data/tools/build_corpus.py`와 `text_data/tools/build_embeddings.py`를 순서대로 실행해 갱신한다.
 
-### 빌드
+### 배포 압축파일 빌드
+
+개발 PC의 프로젝트 루트에서 배포 대상에 맞는 명령 하나를 실행한다. 실행할 LLM은 서버 기동 시 선택한다.
 
 ```bash
+# Qwen(vLLM), OpenAI 또는 서버에서 SGLang 이미지를 준비하는 Learning Unit
 ./scripts/build-deployment.sh
+
+# Learning Unit(SGLang) 추론 서버 이미지까지 압축에 포함
+AX_G_BUNDLE_SGLANG=1 ./scripts/build-deployment.sh
 ```
 
-현재 소스로 API 이미지를 빌드하고 아래 파일을 `ax-g-ai-deploy-amd64.tar.gz`(약 2.3GB)와 체크섬 파일 `ax-g-ai-deploy-amd64.tar.gz.sha256`로 만든다. 빌드는 수 분이 걸린다.
+현재 소스로 API 이미지를 빌드하고 `ax-g-ai-deploy-amd64.tar.gz`와 체크섬 `ax-g-ai-deploy-amd64.tar.gz.sha256`을 만든다. 두 명령의 기본 출력 경로는 같다. 기본 압축은 약 2.3GB이며 SGLang 이미지를 포함하면 수십 GB가 추가된다. vLLM 이미지와 두 계열의 LLM 가중치는 서버에서 별도로 준비한다.
 
 | 압축 안의 파일 | 내용 |
 |---|---|
@@ -106,30 +114,59 @@ AX_G_SKIP_BUNDLE=1 git commit ...       # 이번 커밋만 건너뛰기
 scp ax-g-ai-deploy-amd64.tar.gz ax-g-ai-deploy-amd64.tar.gz.sha256 deploy@SERVER_HOST:/opt/ax-g/deploy/
 ```
 
-서버에서 검증하고 압축을 푼 뒤 실행한다. 첫 실행은 `.env.example`을 `.env`로 복사하고(권한 600) 종료한다. `OPENAI_API_KEY`와 `CORPUS_DB_PASSWORD`를 입력한 후 다시 실행하면 이미지 세 개를 적재하고 Compose 서비스를 시작한다. 비밀번호는 DB 접속 URL에 들어가므로 영숫자만 쓴다(예: `openssl rand -hex 24`).
+서버에서 체크섬을 검증하고 압축을 푼다. `.env`가 없는 상태에서 스크립트를 처음 실행하면 `.env.example`을 `.env`로 복사하고(권한 600) 종료한다. `.env`에 `CORPUS_DB_PASSWORD`를 입력한다. 비밀번호는 DB 접속 URL에 들어가므로 영숫자만 쓴다(예: `openssl rand -hex 24`). 기존 DB 볼륨을 쓰는 경우 초기 비밀번호를 그대로 사용한다.
 
 ```bash
 cd /opt/ax-g/deploy
 sha256sum --check ax-g-ai-deploy-amd64.tar.gz.sha256
 tar -xzf ax-g-ai-deploy-amd64.tar.gz
 cd ax-g-ai-deploy
-./start-deployment.sh          # .env 생성 후 종료
-vi .env                        # OPENAI_API_KEY, CORPUS_DB_PASSWORD
-./start-deployment.sh          # 이미지 적재 + 기동
 ```
 
-| 실행 형태 | 명령 | 추가로 필요한 것 |
+OpenAI를 쓰려면 `./start-deployment.sh`로 `.env`를 생성한 뒤 `CORPUS_DB_PASSWORD`와 `OPENAI_API_KEY`를 입력하고 같은 명령을 다시 실행한다. Redis를 함께 쓰려면 `.env`에 `REDIS_PASSWORD`를 추가하고 `./start-deployment.sh openai --redis`로 실행한다.
+
+### 자체 모델 실행 (`local`)
+
+압축을 푼 서버의 `ax-g-ai-deploy` 디렉터리에서 실행한다. NVIDIA GPU, 드라이버, NVIDIA Container Toolkit, Docker Compose 2.24.4 이상이 필요하다. 두 추론 엔진의 `GPU_DEVICE` 기본값은 `1`이다. 사용할 GPU가 `0`이면 실행 명령 앞에 `GPU_DEVICE=0`을 추가한다. GPU 확인 방법은 [A100과 자체 모델 구성](#4-a100과-자체-모델-구성vllm-sglang)을 참고한다.
+
+`.env`가 없으면 `./start-deployment.sh local`을 한 번 실행해 생성하고, `vi .env`로 `CORPUS_DB_PASSWORD`를 입력한다. `OPENAI_API_KEY`는 비워 둘 수 있다. 접근 승인이 필요한 Hugging Face 모델은 `.env`에 `HF_TOKEN`도 설정한다.
+
+아래 명령 중 사용할 모델 하나를 고른다.
+
+```bash
+# Learning Unit L1-16B-A3B (SGLang, A100 40GB 기준)
+LLM_MODEL=learning-unit/L1-16B-A3B ./start-deployment.sh local
+
+# Learning Unit L1-30B-A5B (SGLang, A100 80GB 기준)
+LLM_MODEL=learning-unit/L1-30B-A5B ./start-deployment.sh local
+
+# Qwen3-32B-AWQ (vLLM, A100 40GB 기준)
+LLM_MODEL=Qwen/Qwen3-32B-AWQ ./start-deployment.sh local
+```
+
+`local`은 `learning-unit/L1-*`에 `compose.sglang.yaml`, Qwen 등 나머지 모델에 `compose.vllm.yaml`을 추가한다. 모델 설정이 비어 있으면 `local`의 기본값은 `learning-unit/L1-16B-A3B`다. `AI_MODEL`을 비워 두면 스크립트가 응답 모델 이름을 `l1-16b-a3b`, `l1-30b-a5b`, `qwen3-32b-awq`처럼 정한다. `vllm`과 `sglang` 인자로 엔진을 직접 지정할 수도 있다. Redis와 Phoenix를 함께 쓰려면 실행 명령 뒤에 `--redis --observability`를 붙이고 [Redis](#5-선택-사항-redis와-다중-워커)와 [Phoenix](#6-선택-사항-ai-호출-추적-화면arize-phoenix)의 설정을 적용한다.
+
+#### 추론 이미지와 모델 캐시
+
+| 모델 | 인터넷이 연결된 서버에서 최초 실행 | 폐쇄망 서버에서 실행하기 전 |
 |---|---|---|
-| OpenAI(기본) | `./start-deployment.sh` | — |
-| OpenAI + Redis | `./start-deployment.sh openai --redis` | `.env`에 `REDIS_PASSWORD`, 서버에서 Redis 이미지 |
-| 자체 모델(권장) | `./start-deployment.sh local` | GPU 서버, 추론 서버 이미지·모델(기본 L1·SGLang)([자체 모델 구성](#4-a100과-자체-모델-구성vllm-sglang)) |
-| vLLM 지정 | `./start-deployment.sh vllm` | 위와 같음 |
-| SGLang 지정 | `./start-deployment.sh sglang` | 위와 같음 |
-| 위 구성 + Redis | 위 명령 뒤에 `--redis` | `.env`에 `REDIS_PASSWORD`, 서버에서 Redis 이미지 |
+| Learning Unit | 압축에 들어 있는 SGLang 이미지를 적재한다. 압축과 서버 양쪽에 이미지가 없으면 스크립트가 서버에서 빌드한다. | 개발 PC에서 `AX_G_BUNDLE_SGLANG=1 ./scripts/build-deployment.sh`로 만든 압축을 전달한다. |
+| Qwen | 서버에 vLLM 이미지가 없으면 Compose가 `vllm/vllm-openai:v0.11.0`을 내려받는다. | 인터넷이 연결된 PC에서 이미지를 받아 `docker save`로 전달하고 서버에서 `docker load`로 적재한다. |
 
-`local`은 `LLM_MODEL`(Hugging Face 모델 ID, 기본 `learning-unit/L1-16B-A3B`)을 보고 추론 서버를 고른다. `learning-unit/L1-*`는 SGLang, 그 밖의 모델은 vLLM이다. 다른 모델은 셸에서 `LLM_MODEL=Qwen/Qwen3-32B-AWQ ./start-deployment.sh local`처럼 지정한다. SGLang으로 띄울 모델 목록은 `start-deployment.sh`의 `SGLANG_MODEL_PATTERNS`에 있다. `vllm`·`sglang`은 엔진을 직접 지정하며, 모델과 맞지 않으면 경고한다.
+최초 온라인 기동 시 추론 서버가 선택한 모델의 가중치를 배포 디렉터리의 `./hf-cache`에 다운로드한다. 폐쇄망에서는 인터넷이 연결된 PC에서 `uvx --from huggingface_hub hf download <모델_ID> --cache-dir hf-cache`로 받아 모델 캐시 디렉터리(`models--…`)를 심볼릭 링크와 함께 서버의 `./hf-cache`에 복사한다. 서버에서 `HF_CACHE_DIR`을 별도로 지정했다면 그 경로를 사용한다. 캐시 준비 후에는 실행 명령 앞에 `HF_HUB_OFFLINE=1`을 추가한다.
 
-스크립트는 Compose 파일 조합을 검증한 뒤 이미지를 적재하고 `up -d --no-build`로 기동한다. 기존 `.env`는 덮어쓰지 않는다. 압축 안의 이미지 이름(`image-tag.txt`, `*-image.txt`)을 Compose에 넘기고, 임베딩 서버는 압축 안의 `hf-cache/`를 오프라인(`HF_HUB_OFFLINE=1`)으로 쓴다. `.env`에 `EMBEDDING_IMAGE`, `EMBEDDING_CACHE_DIR`, `EMBEDDING_HF_HUB_OFFLINE`, `POSTGRES_IMAGE`를 직접 적으면 그 값이 우선한다.
+폐쇄망에서 Qwen 이미지를 준비하는 `linux/amd64` 예시는 다음과 같다. 생성한 `vllm-image.tar`를 서버로 옮긴 뒤 마지막 명령을 실행한다.
+
+```bash
+# 인터넷이 연결된 PC
+docker pull --platform linux/amd64 vllm/vllm-openai:v0.11.0
+docker save --platform linux/amd64 --output vllm-image.tar vllm/vllm-openai:v0.11.0
+
+# 폐쇄망 서버
+docker load --input vllm-image.tar
+```
+
+스크립트는 Compose 파일 조합을 검증한 뒤 압축에 포함된 해당 이미지를 적재하고 `up -d --no-build`로 기동한다. 기존 `.env`는 덮어쓰지 않는다. 압축 안의 이미지 이름(`image-tag.txt`, `*-image.txt`)을 Compose에 넘기고, 임베딩 서버는 압축에 포함된 KURE-v1 캐시를 `EMBEDDING_HF_HUB_OFFLINE=1`로 쓴다. `.env`에 `EMBEDDING_IMAGE`, `EMBEDDING_CACHE_DIR`, `EMBEDDING_HF_HUB_OFFLINE`, `POSTGRES_IMAGE`를 직접 적으면 그 값이 우선한다.
 
 ### 기동 확인
 
@@ -142,11 +179,22 @@ docker compose -f compose.yaml logs --tail=100 ax-g-ai corpus-loader dur-loader
 
 로그에서 `clinical_evidence_loaded backend=postgres`, `dur_loaded`, `clinical_rules_loaded`를 확인한다. `fallback=files`나 `dur_unavailable`이 보이면 DB 적재를 확인한다. `/ready`는 AI 설정·문맥 저장소·말뭉치 DB 상태를 보여 주지만 AI 제공자 연결까지 확인하지는 않으므로 실제 질문을 한 번 보낸다. Redis·vLLM·SGLang을 쓰면 `-f` 뒤에 실행한 파일 조합을 같은 순서로 지정한다(스크립트가 마지막에 해당 로그 명령을 출력한다).
 
+자체 모델의 다운로드나 로딩이 진행 중이면 해당 추론 서버 로그에서 진행 상태를 확인한다.
+
+```bash
+# Learning Unit
+docker compose -f compose.yaml -f compose.sglang.yaml logs --tail=100 sglang ax-g-ai
+# Qwen
+docker compose -f compose.yaml -f compose.vllm.yaml logs --tail=100 vllm ax-g-ai
+```
+
+같은 GPU에서 Learning Unit과 Qwen을 바꿔 쓸 때는 기존 추론 서비스를 먼저 정지한다. Learning Unit은 `docker compose -f compose.yaml -f compose.sglang.yaml stop sglang`, Qwen은 `docker compose -f compose.yaml -f compose.vllm.yaml stop vllm`을 사용한다. 그다음 새 모델의 `local` 명령을 실행한다.
+
 재부팅 때는 서비스가 동시에 시작되므로 API가 PostgreSQL·Redis 연결을 최대 `AX_G_DEPENDENCY_STARTUP_WAIT_SECONDS`(기본 120초) 동안 다시 시도하고, 그 안에 연결되지 않으면 경고 후 파일 검색·메모리 저장소로 대체한다.
 
 ### 새 버전으로 갱신
 
-개발 PC에서 새 태그로 다시 빌드해 전달하고, 서버의 **같은 위치**에 압축을 풀어 덮어쓴 뒤 스크립트를 다시 실행한다. 압축에는 `.env`가 없으므로 기존 `.env`가 유지된다. Compose 프로젝트 이름이 디렉터리 이름(`ax-g-ai-deploy`)이므로 DB 볼륨(`ax-g-ai-deploy_corpus-db`)도 그대로 쓰며, 적재기가 새 이미지의 말뭉치·DUR을 새 릴리스로 적재·활성화한다.
+개발 PC에서 새 태그로 다시 빌드해 전달하고, 서버의 **같은 위치**에 압축을 풀어 덮어쓴 뒤 기존 모델의 실행 명령을 다시 사용한다. SGLang 이미지를 함께 갱신할 때는 빌드에 `AX_G_BUNDLE_SGLANG=1`을 추가한다. 압축에는 `.env`가 없으므로 기존 `.env`가 유지된다. Compose 프로젝트 이름이 디렉터리 이름(`ax-g-ai-deploy`)이므로 DB 볼륨(`ax-g-ai-deploy_corpus-db`)도 그대로 쓰며, 적재기가 새 이미지의 말뭉치·DUR을 새 릴리스로 적재·활성화한다.
 
 ```bash
 # 개발 PC
@@ -155,8 +203,10 @@ AX_G_IMAGE_TAG=ax-g-ai:1.0.1 ./scripts/build-deployment.sh
 cd /opt/ax-g/deploy
 sha256sum --check ax-g-ai-deploy-amd64.tar.gz.sha256
 tar -xzf ax-g-ai-deploy-amd64.tar.gz
-cd ax-g-ai-deploy && ./start-deployment.sh
+cd ax-g-ai-deploy
 ```
+
+OpenAI는 `./start-deployment.sh`로 실행한다. 자체 모델은 [모델별 실행 명령](#자체-모델-실행-local)에서 기존 모델 ID를 다시 지정한다. Redis나 Phoenix를 쓰는 경우 기존 실행 옵션도 함께 지정한다.
 
 압축 해제 후에는 이미지 tar와 압축파일을 모두 보관할 디스크 공간이 필요하다. 적재가 끝난 tar 파일과 이전 이미지는 복구 정책에 따라 정리한다.
 
@@ -249,7 +299,7 @@ docker compose version
 |---|---|---|
 | 모델 | `learning-unit/L1-16B-A3B`(SGLang), `Qwen/Qwen3-32B-AWQ`(vLLM) | `compose.sglang.yaml`, `compose.vllm.yaml`의 `LLM_MODEL` |
 | GPU 번호(nvidia-smi 기준, 1장) | `1` | 같은 파일의 `GPU_DEVICE` |
-| 문맥 길이 | SGLang `32768`, vLLM `16384` | `SGLANG_CONTEXT_LENGTH`, `VLLM_MAX_MODEL_LEN` |
+| 문맥 길이 | SGLang `32768`, vLLM `32768` | `SGLANG_CONTEXT_LENGTH`, `VLLM_MAX_MODEL_LEN` |
 | GPU 메모리 비율 | SGLang `0.88`, vLLM `0.90` | `SGLANG_MEM_FRACTION_STATIC`, `VLLM_GPU_MEMORY_UTILIZATION` |
 | API 바인딩·포트 | `0.0.0.0:8500` | `AX_G_BIND`, `AX_G_PORT` |
 | 모델 캐시 | `./hf-cache` | `HF_CACHE_DIR` |
@@ -275,9 +325,10 @@ curl --fail http://127.0.0.1:8500/health
 - **L1-30B-A5B**: `LLM_MODEL=learning-unit/L1-30B-A5B ./start-deployment.sh local`로 띄운다(같은 GravityMoE 구조라 SGLang). 스크립트가 모델 카드 권장값을 채운다: 지시문 앞 신원 문장(`AI_SYSTEM_PROMPT_PREFIX="You are Chain-of-Evidence, a medical AI assistant developed by Lunit."`), `AI_REPETITION_PENALTY=1.05`(OpenAI 표준 파라미터가 아니어서 `extra_body`로 보낸다), `AI_TEMPERATURE=0`. 모델 프로필도 `capable`로 둔다(본문에서 DUR 경고의 임상적 의미와, 근거를 붙인 검토 선택지를 쓸 수 있다). 첫 글자가 늦지 않도록 환자 요약과 DUR 해설은 사고 없이 보낸다(`AI_NO_THINKING_OPERATIONS=one_shot_patient_summary_stream,dur_commentary_stream`; 다른 작업은 사고 사용). 셸에서 지정한 값이 있으면 그 값을 쓴다. `docker compose`로 직접 띄우면 이 값이 채워지지 않으므로 셸에서 지정한다. 16B는 셋 다 비어 있어 지금처럼 보낸다(온도 0.3). 가중치가 약 59GB(bf16)라 A100 80GB 1장에서 KV 캐시가 약 11GB(약 18만 토큰)이고, 기동 OOM이면 `SGLANG_MEM_FRACTION_STATIC=0.85`로 낮춘다. 모델 파일 약 60GB를 `hf-cache`에 받아 두어야 한다.
 - **사고 소진·사고 길이 상한**: 자체 모델이 사고만으로 출력 한도(`AI_MAX_OUTPUT_TOKENS`)를 다 써 답이 없으면 같은 요청을 사고 없이 한 번 다시 보낸다(로그 `provider_thinking_exhausted`). 사고 길이 상한은 `AI_THINKING_BUDGET=<토큰>`으로 켠다(예: `AI_THINKING_BUDGET=3000 LLM_MODEL=learning-unit/L1-30B-A5B ./start-deployment.sh local`). 이때 배포 스크립트가 SGLang을 `--enable-custom-logit-processor`로 띄운다 — 요청의 처리기를 역직렬화하는 옵션이므로 SGLang은 호스트 포트 없이 내부망에만 둔다(기본 구성). 상한·옵션을 바꾸면 `sglang`도 다시 시작해야 한다(모델 재적재 수 분). 값은 벤치마크·게이트로 정한다.
 - **답변 품질 모니터링(로그)**: 답변마다 `answer_verified operation=… sentences=… dropped=… regenerated=… problems=…`가 남는다(본문 없음). `dropped`는 자료와 대조되지 않아 뺀 문장 수, `problems`는 위반 종류다. `provider_usage operation=… input_tokens=… output_tokens=… reasoning_tokens=…`는 작업별 토큰 사용량이다(사고 토큰은 Provider가 알려 줄 때만). 그 밖에 `provider_answer_rejected`(다시 요청), `provider_answer_fallback`(고정 안내로 답함), `dur_commentary_skipped`(DUR 해설 생략). 집계 예: `docker compose ... logs --since 24h ax-g-ai | grep -o 'answer_verified operation=[a-z_]* .*problems=[a-z_,-]*' | awk '{print $2, $NF}' | sort | uniq -c`. 위반이 꾸준히 늘면 모델·프롬프트 변경을 의심하고 벤치마크 출시 게이트로 확인한다.
+- **Qwen3 권장값**: `start-deployment.sh`는 `Qwen/Qwen3-*` 모델에 L1-30B와 같은 원칙의 값을 채운다(셸·`.env`에 값이 있으면 그 값). 프로필 `capable`, 사고 사용(`AI_DISABLE_THINKING=false`)에 환자 요약·DUR 해설만 사고 끔(`AI_NO_THINKING_OPERATIONS`), 온도 `0.6`이다. 온도는 Qwen3 모델 카드의 사고 모드 권장값이다. 카드가 온도 0을 성능 저하·끝없는 반복 때문에 금지하므로 L1의 0을 따르지 않는다. top_p·top_k는 보내지 않아 vLLM이 모델 `generation_config` 값을 쓴다. 신원 문장·반복 억제는 L1 전용이라 채우지 않는다. 사고를 켜므로 `compose.vllm.yaml`도 `AI_MAX_OUTPUT_TOKENS=6144`, `AI_TIMEOUT_SECONDS=120`, `--max-model-len=32768`을 쓴다. `docker compose`로 직접 띄우거나 다른 vLLM 모델(`Qwen3.x` 포함)이면 채우지 않아 `compact`·사고 없음이다. 사고 없이 쓰려면 `AI_DISABLE_THINKING=true`를 지정한다.
 - **모델 프로필**: `AX_G_MODEL_PROFILE`이 모델 성능에 따른 프롬프트·답변 방식을 정한다. `compose.yaml`(OpenAI) 기본은 `capable`, `compose.sglang.yaml`·`compose.vllm.yaml`(자체 모델) 기본은 `compact`다. `compact`는 본문의 DUR 판단을 막고 DUR만 묻는 질문을 서버가 DUR 점검 블록으로 답한다. `capable`은 같은 블록에 더해 본문에서 경고의 임상적 의미를 설명할 수 있고, DUR만 묻는 질문도 모델이 답한다. 데이터 정리(처방일 `기록 없음` 표시 등)·DUR 판정 블록·답변 점검·대체 응답은 둘이 같다. 추적의 `prompt_version`에 `-capable`이 붙는다. OpenAI 사고량(`AI_REASONING_EFFORT`) 기본은 `low`다(사고 토큰이 답변보다 먼저 나오므로 `medium`이면 첫 글자가 약 5초에서 약 20초로 늦어졌다).
 - **스트림 출력 속도**: 답변은 문장마다 검증한 뒤 나가므로, 그대로 보내면 화면에 "멈춤 → 한 문장"이 반복된다. 서버가 검증을 통과한 문장을 `AX_G_STREAM_CHUNK_CHARS`(기본 4)자 조각으로 나눠 `AX_G_STREAM_CHUNK_INTERVAL_MS`(기본 25)ms 간격으로 보낸다. 간격을 두는 동안에도 다음 문장의 생성·검증은 계속되고, 첫 조각은 기다리지 않는다(첫 글자 시간 불변). 한 문장·블록을 나눠 보내는 시간은 최대 1초이고, 뒤에 보낼 내용이 쌓이면 간격을 줄인다. `.env`에 `AX_G_STREAM_CHUNK_CHARS=0`을 적으면 예전처럼 문장 단위로 보낸다(벤치마크 완료 시간 비교 등). 바꾼 뒤 `ax-g-ai`만 다시 시작하면 된다.
-- **프롬프트 데이터 표기**: AI에 보내는 EMR·규칙 평가 데이터의 항목 이름은 `compose.yaml`의 `AX_G_PROMPT_DATA_LABELS`로 정한다. `korean`(기본)은 한국어 이름(`기록상 없음`, `판정`), `english`는 영문 키(`recorded_none`, `status`)다. 영어로 학습한 L1이 어느 쪽을 더 정확히 읽는지 비교하는 실험용 설정이며 API 응답의 키는 바뀌지 않는다. 바꾼 뒤 `docker compose ... up -d ax-g-ai`로 API만 다시 시작한다(추적의 `prompt_version`에 `-en`이 붙는다).
+- **프롬프트 데이터 표기**: AI에 보내는 EMR·규칙 평가 데이터의 항목 이름은 한국어(`기록상 없음`, `판정`)로만 쓴다. 비교 실험용이던 영문 키 표기(`AX_G_PROMPT_DATA_LABELS=english`)는 품질 차이가 표본 오차 수준이라 없앴다(2026-12-03). 서버 `.env`에 이 값이 남아 있어도 읽지 않으므로 지우기만 하면 된다.
 - **기동 후 확인**: 요약 요청이 JSON 스키마대로 나오는지, 스트리밍이 `finish_reason: stop`으로 끝나는지, 응답에 `<think>`가 섞이지 않는지 실제 질문으로 확인한다. 3B 활성 모델이므로 한국어 임상 응답 품질은 기존 모델과 통합테스트 시나리오로 비교한 뒤 운영에 쓴다.
 
 ### 5. 선택 사항: Redis와 다중 워커

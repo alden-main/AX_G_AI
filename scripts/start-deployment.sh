@@ -84,6 +84,14 @@ if [[ $mode != openai ]]; then
       # 환자 요약(첫 화면)과 DUR 해설은 사고 없이 보낸다(요약 첫 글자 p50 8~10초, p90 약 20초였음).
       is_set AI_NO_THINKING_OPERATIONS || export AI_NO_THINKING_OPERATIONS=one_shot_patient_summary_stream,dur_commentary_stream
       ;;
+    Qwen/Qwen3-*)
+      # L1-30B와 같은 원칙: capable 프로필, 환자 요약·DUR 해설만 사고 끄고 나머지는 사고 사용(D-48).
+      # 온도는 모델 카드 사고 모드 권장값 0.6(카드가 온도 0을 성능 저하·끝없는 반복 때문에 금지). top_p·top_k는 generation_config 값.
+      is_set AX_G_MODEL_PROFILE || export AX_G_MODEL_PROFILE=capable
+      is_set AI_DISABLE_THINKING || export AI_DISABLE_THINKING=false
+      is_set AI_TEMPERATURE || export AI_TEMPERATURE=0.6
+      is_set AI_NO_THINKING_OPERATIONS || export AI_NO_THINKING_OPERATIONS=one_shot_patient_summary_stream,dur_commentary_stream
+      ;;
   esac
   # 사고 길이 상한이 있을 때만 SGLang 처리기 허용 옵션을 켠다(요청의 처리기를 역직렬화하므로 기본은 끔).
   budget=$(env_value AI_THINKING_BUDGET || true)
@@ -96,8 +104,15 @@ if [[ $mode != openai ]]; then
   penalty=$(env_value AI_REPETITION_PENALTY || true)
   prefix=$(env_value AI_SYSTEM_PROMPT_PREFIX || true)
   printf '샘플링: 온도 %s, 반복 억제 %s, 지시문 앞 문장 %s\n' "${temperature:-compose 기본값}" "${penalty:-보내지 않음}" "${prefix:-없음}"
+  # 사고 모드 기본값은 compose 파일마다 다르다(SGLang 켬, vLLM 끔).
+  thinking_off=$(env_value AI_DISABLE_THINKING || true)
+  [[ -n $thinking_off ]] || { [[ $engine == vllm ]] && thinking_off=true || thinking_off=false; }
   no_thinking=$(env_value AI_NO_THINKING_OPERATIONS || true)
-  printf '사고 끄는 작업: %s\n' "${no_thinking:-없음(모든 작업 사고 사용)}"
+  if [[ $thinking_off == true ]]; then
+    printf '사고: 모든 작업에서 끔\n'
+  else
+    printf '사고 끄는 작업: %s\n' "${no_thinking:-없음(모든 작업 사고 사용)}"
+  fi
   printf '사고 길이 상한: %s\n' "${budget:+$budget 토큰(SGLang 처리기 허용 켬)}${budget:-없음}"
 
   # compose.<엔진>.yaml의 `!override`는 Docker Compose 2.24.4 이상에서 동작한다.
